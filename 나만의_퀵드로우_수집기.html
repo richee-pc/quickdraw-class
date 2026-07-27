@@ -33,8 +33,10 @@
   .statline { font-size:13px; margin:5px 0; }
   .warn { color:var(--warn); }
   .ok { color:var(--ok); }
-  .gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(78px, 1fr)); gap:8px; margin-top:10px; max-height:360px; overflow:auto; }
-  .thumb { background:#fff; border-radius:8px; aspect-ratio:1; width:100%; }
+  .gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(88px, 1fr)); gap:10px; margin-top:10px; max-height:420px; overflow:auto; padding:4px; background:#e2e8f0; border-radius:10px; }
+  .thumb-wrap { background:#fff; border:2px solid #94a3b8; border-radius:10px; padding:4px; display:flex; flex-direction:column; gap:4px; min-height:96px; }
+  .thumb-wrap canvas { width:100%; aspect-ratio:1; display:block; background:#fff; border-radius:6px; image-rendering:pixelated; }
+  .thumb-wrap .cap { font-size:10px; color:#475569; text-align:center; line-height:1.2; word-break:break-all; }
   .table { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
   .table th, .table td { border:1px solid var(--line); padding:6px 8px; text-align:left; }
   .table th { background:#e0f2fe; }
@@ -91,10 +93,13 @@
       <div class="divider"></div>
       <div class="box">
         <div class="pill">안내</div>
-        <div class="mono">샘플 추가 시 자동 저장됩니다. 아래 버튼으로 전체 제출 이미지를 모아볼 수 있어요.</div>
+        <div class="mono">샘플 추가 시 공용 갤러리에 자동 저장됩니다. 저장이 안 되면 「내 샘플 전체 제출」을 눌러 주세요.</div>
       </div>
       <div style="height:8px"></div>
-      <button id="loadAllBtn" class="primary">전체 제출 이미지 모아보기</button>
+      <div class="btns">
+        <button id="submitAllBtn" class="good">내 샘플 전체 제출</button>
+        <button id="loadAllBtn" class="primary">전체 제출 이미지 모아보기</button>
+      </div>
       <div style="margin-top:8px" class="mono" id="galleryStatus">아직 불러오지 않았어요.</div>
       <div id="gallery" class="gallery"></div>
     </section>
@@ -278,17 +283,30 @@
     URL.revokeObjectURL(a.href);
   }
 
-  function vectorToCanvas(vec) {
+  function inkOf(vec) {
+    if (!Array.isArray(vec) || vec.length !== 784) return 0;
+    let s = 0;
+    for (let i = 0; i < vec.length; i++) s += Number(vec[i]) || 0;
+    return s;
+  }
+
+  function makeThumb(record, sourceTag) {
+    const wrap = document.createElement("div");
+    wrap.className = "thumb-wrap";
     const c = document.createElement("canvas");
-    c.width = 56; c.height = 56;
-    c.className = "thumb";
+    c.width = 56;
+    c.height = 56;
     const x = c.getContext("2d");
+    // 연한 격자 배경 → 흰 그림도 칸이 보이게
+    x.fillStyle = "#f8fafc";
+    x.fillRect(0, 0, 56, 56);
+    const vec = record.vec || [];
     const image = x.createImageData(56, 56);
     for (let yy = 0; yy < 56; yy++) {
       for (let xx = 0; xx < 56; xx++) {
         const sx = Math.floor(xx / 2), sy = Math.floor(yy / 2);
-        const v = vec[sy * 28 + sx] || 0;
-        const g = 255 - Math.round(v * 255);
+        const v = Number(vec[sy * 28 + sx]) || 0;
+        const g = 255 - Math.round(Math.min(1, Math.max(0, v)) * 255);
         const idx = (yy * 56 + xx) * 4;
         image.data[idx] = g;
         image.data[idx + 1] = g;
@@ -297,37 +315,77 @@
       }
     }
     x.putImageData(image, 0, 0);
-    return c;
+    wrap.appendChild(c);
+    const cap = document.createElement("div");
+    cap.className = "cap";
+    const who = record.studentId || record.label || "anon";
+    cap.textContent = `${sourceTag || "원격"} · ${who}`;
+    wrap.appendChild(cap);
+    return wrap;
   }
 
-  async function autoSaveRecord(record) {
-    if (!AUTO_SAVE_URL) return;
-    const currentObject = objectNameEl.value.trim() || "object";
+  // Apps Script는 application/json preflight(CORS)를 자주 거부함 → text/plain 사용
+  async function postAppend(records) {
     const payload = {
       action: "append",
       classId: AUTO_SAVE_CLASS_ID,
       objectName: SHARED_OBJECT_NAME,
-      records: [{
-        studentId: record.studentId,
-        vec: record.vec,
-        meta: record.meta,
-        createdAt: record.createdAt,
-        label: record.label,
-        originalObjectName: currentObject
-      }]
+      records
     };
+    const res = await fetch(AUTO_SAVE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload),
+      mode: "cors",
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.ok === false) throw new Error(json.error || `저장 실패 (${res.status})`);
+    return json;
+  }
 
+  function toRemoteRecord(record) {
+    return {
+      studentId: record.studentId,
+      vec: record.vec,
+      meta: record.meta,
+      createdAt: record.createdAt,
+      label: record.label,
+      originalObjectName: objectNameEl.value.trim() || "object"
+    };
+  }
+
+  async function autoSaveRecord(record) {
+    if (!AUTO_SAVE_URL) return;
     try {
-      const res = await fetch(AUTO_SAVE_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.ok === false) throw new Error(json.error || "저장 응답 오류");
-      galleryStatusEl.textContent = "제출 완료! (공용 갤러리에 저장됨)";
-    } catch (_e) {
-      galleryStatusEl.textContent = "제출은 되었지만 원격 저장이 실패했을 수 있어요. 네트워크를 확인해 주세요.";
+      await postAppend([toRemoteRecord(record)]);
+      galleryStatusEl.textContent = `저장됨 ✓ (로컬 ${samples.length}개). 「모아보기」로 확인하세요.`;
+    } catch (e) {
+      galleryStatusEl.textContent = `자동 저장 실패 → 「내 샘플 전체 제출」을 눌러 주세요. (${e.message || e})`;
+    }
+  }
+
+  async function submitAllLocal() {
+    if (!AUTO_SAVE_URL) {
+      galleryStatusEl.textContent = "저장 URL이 설정되지 않았어요.";
+      return;
+    }
+    if (!samples.length) {
+      galleryStatusEl.textContent = "제출할 로컬 샘플이 없어요. 먼저 「샘플 추가」를 눌러 주세요.";
+      return;
+    }
+    galleryStatusEl.textContent = `로컬 ${samples.length}개 제출 중...`;
+    try {
+      // 한 번에 너무 크면 실패할 수 있어 묶음 전송
+      const chunkSize = 8;
+      let saved = 0;
+      for (let i = 0; i < samples.length; i += chunkSize) {
+        const chunk = samples.slice(i, i + chunkSize).map(toRemoteRecord);
+        const json = await postAppend(chunk);
+        saved += Number(json.saved) || chunk.length;
+      }
+      galleryStatusEl.textContent = `전체 제출 완료! ${saved}개 저장됨. 이제 「모아보기」를 눌러 주세요.`;
+    } catch (e) {
+      galleryStatusEl.textContent = `전체 제출 실패: ${e.message || e}`;
     }
   }
 
@@ -336,7 +394,15 @@
     const encodedObject = encodeURIComponent(objectName);
     const res = await fetch(`${AUTO_SAVE_URL}?action=list&classId=${classId}&objectName=${encodedObject}`);
     const data = await res.json();
+    if (data && data.ok === false) throw new Error(data.error || "목록 조회 실패");
     return data.records || [];
+  }
+
+  function recordKey(r) {
+    const t = r.createdAt || "";
+    const s = r.studentId || "";
+    const ink = inkOf(r.vec).toFixed(2);
+    return `${s}|${t}|${ink}`;
   }
 
   async function loadAllSubmitted() {
@@ -347,25 +413,64 @@
     galleryStatusEl.textContent = "불러오는 중...";
     galleryEl.innerHTML = "";
     try {
-      // 1) 공용 키(현재 운영 방식)에서 먼저 조회
-      let records = await fetchSubmittedByObjectName(SHARED_OBJECT_NAME);
-      // 2) 혹시 과거 데이터만 있는 경우를 대비해 현재 objectName도 함께 조회
-      if (!records.length) {
+      let remote = await fetchSubmittedByObjectName(SHARED_OBJECT_NAME);
+      if (!remote.length) {
         const legacyName = objectNameEl.value.trim() || "object";
-        records = await fetchSubmittedByObjectName(legacyName);
+        remote = await fetchSubmittedByObjectName(legacyName);
       }
-      if (!records.length) {
-        galleryStatusEl.textContent = "아직 제출된 이미지가 없어요.";
+
+      // 원격 + 아직 안 올라간 로컬 샘플을 합쳐서 보여 줌
+      const seen = new Set();
+      const merged = [];
+      for (const r of remote) {
+        if (!Array.isArray(r.vec) || r.vec.length !== 784) continue;
+        const k = recordKey(r);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        merged.push({ record: r, source: "원격" });
+      }
+      for (const s of samples) {
+        if (!Array.isArray(s.vec) || s.vec.length !== 784) continue;
+        const k = recordKey(s);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        merged.push({ record: s, source: "로컬" });
+      }
+
+      let shown = 0;
+      let skippedEmpty = 0;
+      for (const item of merged) {
+        const ink = inkOf(item.record.vec);
+        if (ink < 0.5) {
+          skippedEmpty += 1;
+          continue;
+        }
+        galleryEl.appendChild(makeThumb(item.record, item.source));
+        shown += 1;
+      }
+
+      if (!shown) {
+        galleryStatusEl.textContent = remote.length
+          ? `원격 ${remote.length}개 중 그린 그림이 없어요(빈 그림 ${skippedEmpty}개). 「샘플 추가」 후 「전체 제출」을 눌러 주세요.`
+          : "아직 제출된 이미지가 없어요. 샘플을 추가한 뒤 「내 샘플 전체 제출」을 눌러 주세요.";
         return;
       }
-      records.forEach((r) => {
-        if (Array.isArray(r.vec) && r.vec.length === 784) {
-          galleryEl.appendChild(vectorToCanvas(r.vec));
-        }
-      });
-      galleryStatusEl.textContent = `총 ${records.length}개 이미지를 불러왔어요.`;
+      galleryStatusEl.textContent =
+        `표시 ${shown}개 (원격 ${remote.length} · 로컬 합침 ${samples.length}` +
+        (skippedEmpty ? ` · 빈 그림 제외 ${skippedEmpty}` : "") +
+        ")";
     } catch (e) {
-      galleryStatusEl.textContent = `불러오기 실패: ${e}`;
+      // 원격 실패해도 로컬은 보여 줌
+      galleryEl.innerHTML = "";
+      let shown = 0;
+      for (const s of samples) {
+        if (inkOf(s.vec) < 0.5) continue;
+        galleryEl.appendChild(makeThumb(s, "로컬"));
+        shown += 1;
+      }
+      galleryStatusEl.textContent = shown
+        ? `원격 불러오기 실패 → 로컬 ${shown}개만 표시. (${e.message || e})`
+        : `불러오기 실패: ${e.message || e}`;
     }
   }
 
@@ -374,6 +479,7 @@
   document.getElementById("trainBtn").addEventListener("click", train);
   document.getElementById("testBtn").addEventListener("click", testNow);
   document.getElementById("exportBtn").addEventListener("click", exportJson);
+  document.getElementById("submitAllBtn").addEventListener("click", submitAllLocal);
   document.getElementById("loadAllBtn").addEventListener("click", loadAllSubmitted);
   resetCanvas();
   updateStats();
