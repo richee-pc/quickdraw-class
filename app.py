@@ -1079,7 +1079,7 @@ elif page == "🧩 3. 데이터 편향 실습":
             file_name=COLLECTOR_FILE,
             mime="text/html",
         )
-        components.html(collector_html, height=1020, scrolling=True)
+        components.html(collector_html, height=1280, scrolling=True)
     else:
         st.error(f"{COLLECTOR_FILE} 파일을 찾을 수 없습니다.")
 
