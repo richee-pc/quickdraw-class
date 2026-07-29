@@ -7,12 +7,15 @@
 """
 from pathlib import Path
 from datetime import datetime, timezone
+from io import BytesIO
+import base64
 import json
 import random
 import urllib.parse
 import urllib.request
 import streamlit as st
 import streamlit.components.v1 as components
+from PIL import Image
 
 BASE = Path(__file__).parent
 
@@ -57,6 +60,7 @@ STUDENT_RECORD_API_URL = (
 COLLECTOR_CLASS_ID = "collector-submissions-2026"
 WORKSHEET_CLASS_ID = "worksheet-submissions-2026"
 GALLERY_CLASS_ID = "gallery-submissions-2026"
+GALLERY_OBJECT_NAME = "gallery-works"
 STUDENT_RECORD_CLASS_ID = "student-record-submissions-2026"
 MJ_ACCOUNTS_FILE = BASE / "assets" / "midjourney" / "student_accounts.json"
 GALLERY_FILE = BASE / "assets" / "gallery" / "works.json"
@@ -151,6 +155,138 @@ def save_gallery_work(item: dict) -> None:
     works = load_gallery_works()
     works.insert(0, item)
     GALLERY_FILE.write_text(json.dumps(works, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def gallery_image_data_url(file_bytes: bytes, max_side: int = 640, quality: int = 72) -> str:
+    """Compress upload to a sheet-safe JPEG data URL (cell ~50k limit)."""
+    if not file_bytes:
+        return ""
+    try:
+        img = Image.open(BytesIO(file_bytes))
+        if img.mode in ("RGBA", "P", "LA"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            img = bg
+        else:
+            img = img.convert("RGB")
+        w, h = img.size
+        scale = min(1.0, float(max_side) / max(w, h, 1))
+        if scale < 1.0:
+            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        q = quality
+        data_url = ""
+        for _ in range(6):
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=q, optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            data_url = f"data:image/jpeg;base64,{b64}"
+            if len(data_url) <= 45000:
+                return data_url
+            q = max(35, q - 10)
+            if q <= 35 and max(img.size) > 360:
+                nw = max(1, int(img.size[0] * 0.75))
+                nh = max(1, int(img.size[1] * 0.75))
+                img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+        return data_url if len(data_url) <= 45000 else ""
+    except Exception:
+        return ""
+
+
+def fetch_gallery_works_from_sheet() -> tuple[bool, list[dict], str]:
+    """Load shared gallery submissions from collector Apps Script."""
+    q = urllib.parse.urlencode(
+        {
+            "action": "list",
+            "classId": GALLERY_CLASS_ID,
+            "objectName": GALLERY_OBJECT_NAME,
+        }
+    )
+    url = f"{COLLECTOR_API_URL}?{q}"
+    try:
+        with urllib.request.urlopen(url, timeout=45) as res:
+            body = res.read().decode("utf-8", errors="ignore")
+        data = json.loads(body)
+        if not data.get("ok", True):
+            return False, [], str(data.get("error") or body[:200])
+        records = data.get("records") or []
+        works: list[dict] = []
+        for r in records:
+            if not isinstance(r, dict):
+                continue
+            meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+            item = {
+                "id": str(meta.get("id") or r.get("createdAt") or ""),
+                "cohort": meta.get("cohort", ""),
+                "number": meta.get("number", ""),
+                "name": meta.get("name") or r.get("studentId") or "",
+                "kind": meta.get("kind", ""),
+                "title": meta.get("title", ""),
+                "desc": meta.get("desc", ""),
+                "url": meta.get("url", ""),
+                "image_path": "",
+                "image_data_url": meta.get("imageDataUrl") or meta.get("image_data_url") or "",
+                "created_at": meta.get("created_at") or r.get("createdAt") or "",
+                "source": "sheet",
+            }
+            works.append(item)
+        works.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return True, works, ""
+    except Exception as e:  # pragma: no cover
+        return False, [], str(e)
+
+
+def merge_gallery_works(local: list[dict], remote: list[dict]) -> list[dict]:
+    """Prefer remote shared rows; keep local-only items (same session uploads)."""
+    merged: list[dict] = []
+    seen: set[str] = set()
+
+    def _key(item: dict) -> str:
+        return str(
+            item.get("id")
+            or f"{item.get('cohort')}-{item.get('number')}-{item.get('title')}-{item.get('created_at')}"
+        )
+
+    for src in (remote or []) + (local or []):
+        if not isinstance(src, dict):
+            continue
+        k = _key(src)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        merged.append(src)
+    merged.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+    return merged
+
+
+def post_gallery_work_to_sheet(item: dict) -> tuple[bool, str]:
+    payload = {
+        "action": "append",
+        "classId": GALLERY_CLASS_ID,
+        "objectName": GALLERY_OBJECT_NAME,
+        "records": [
+            {
+                "studentId": item.get("name") or f"{item.get('cohort')} {item.get('number')}번",
+                "vec": [],
+                "meta": {
+                    "id": item.get("id"),
+                    "cohort": item.get("cohort"),
+                    "number": item.get("number"),
+                    "name": item.get("name"),
+                    "kind": item.get("kind"),
+                    "title": item.get("title"),
+                    "desc": item.get("desc"),
+                    "url": item.get("url"),
+                    "imageDataUrl": item.get("image_data_url") or "",
+                    "hasImage": bool(item.get("image_path") or item.get("image_data_url") or item.get("url")),
+                    "created_at": item.get("created_at"),
+                    "type": "gallery",
+                },
+                "createdAt": item.get("created_at") or datetime.now(timezone.utc).isoformat(),
+            }
+        ],
+    }
+    return post_json(COLLECTOR_API_URL, payload)
 
 
 def parse_colab_result_upload(uploaded) -> tuple[dict, str]:
@@ -1895,7 +2031,10 @@ elif page == "🖼️ 6. 작품 공유·발표":
 
     with share_tab:
         st.subheader("내 작품 공유하기")
-        st.markdown("미드저니 이미지 또는 Colab 결과 화면을 올려 친구들과 나눠 보세요.")
+        st.markdown(
+            "미드저니 이미지 또는 Colab 결과 화면을 올려 친구들과 나눠 보세요. "
+            "제출하면 **공유 시트**에 저장되어 다른 친구 화면의 '친구 작품 보기'에도 나타납니다."
+        )
         with st.form("gallery_submit_form", clear_on_submit=True):
             g_cohort = st.selectbox("기수", ["7기", "8기"], key="gal_cohort")
             g_number = st.number_input("번호", min_value=1, max_value=20, value=1, key="gal_num")
@@ -1906,21 +2045,28 @@ elif page == "🖼️ 6. 작품 공유·발표":
             )
             g_title = st.text_input("작품 제목", placeholder="예: 민트빛 고양이 프로필")
             g_desc = st.text_area("한 줄 설명", placeholder="어떤 프롬프트/아이디어였나요?")
-            g_url = st.text_input("이미지 링크 (선택)", placeholder="https://...")
+            g_url = st.text_input("이미지 링크 (선택, 추천)", placeholder="https://...")
             g_file = st.file_uploader("이미지 파일 업로드 (png/jpg)", type=["png", "jpg", "jpeg", "webp"])
             submitted = st.form_submit_button("공유하기", type="primary")
 
         if submitted:
             if not g_title.strip():
                 st.warning("작품 제목을 적어 주세요.")
+            elif g_file is None and not g_url.strip():
+                st.warning("이미지 파일 또는 이미지 링크 중 하나는 넣어 주세요.")
             else:
                 image_path = ""
+                image_data_url = ""
                 if g_file is not None:
                     GALLERY_IMG_DIR.mkdir(parents=True, exist_ok=True)
+                    file_bytes = g_file.getvalue()
                     safe_name = f"{g_cohort}_{int(g_number)}_{datetime.now(timezone.utc).strftime('%H%M%S')}_{g_file.name}"
                     out = GALLERY_IMG_DIR / safe_name
-                    out.write_bytes(g_file.getvalue())
+                    out.write_bytes(file_bytes)
                     image_path = str(out.relative_to(BASE))
+                    image_data_url = gallery_image_data_url(file_bytes)
+                    if not image_data_url and not g_url.strip():
+                        st.warning("이미지 압축에 실패했어요. 가능하면 이미지 링크도 함께 넣어 주세요.")
                 item = {
                     "id": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f"),
                     "cohort": g_cohort,
@@ -1931,24 +2077,41 @@ elif page == "🖼️ 6. 작품 공유·발표":
                     "desc": g_desc.strip(),
                     "url": g_url.strip(),
                     "image_path": image_path,
+                    "image_data_url": image_data_url,
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }
                 save_gallery_work(item)
-                post_json(
-                    COLLECTOR_API_URL,
-                    {
-                        "classId": GALLERY_CLASS_ID,
-                        "type": "gallery",
-                        **{k: v for k, v in item.items() if k != "image_path"},
-                        "hasImage": bool(image_path),
-                    },
-                )
-                st.success("작품이 갤러리에 올라갔어요! '친구 작품 보기'에서 확인하세요.")
-                st.balloons()
+                ok, msg = post_gallery_work_to_sheet(item)
+                if ok:
+                    st.success("작품이 공유 갤러리에 올라갔어요! '친구 작품 보기'에서 확인하세요.")
+                    st.balloons()
+                    st.session_state.pop("gallery_remote_cache", None)
+                else:
+                    st.error("공유 시트 저장에 실패했어요. 잠시 후 다시 시도해 주세요.")
+                    st.caption(msg[:200])
 
     with gallery_tab:
         st.subheader("친구들의 작품 갤러리")
-        works = load_gallery_works()
+        c_refresh, _ = st.columns([1, 3])
+        with c_refresh:
+            if st.button("🔄 최신 작품 불러오기", use_container_width=True):
+                st.session_state.pop("gallery_remote_cache", None)
+
+        if "gallery_remote_cache" not in st.session_state:
+            ok_remote, remote_works, err_remote = fetch_gallery_works_from_sheet()
+            st.session_state["gallery_remote_cache"] = {
+                "ok": ok_remote,
+                "works": remote_works,
+                "err": err_remote,
+            }
+        cache = st.session_state.get("gallery_remote_cache") or {}
+        if not cache.get("ok"):
+            st.warning("공유 갤러리를 불러오지 못했어요. 로컬에 남은 작품만 보여줍니다.")
+            if cache.get("err"):
+                st.caption(str(cache.get("err"))[:180])
+        works = merge_gallery_works(load_gallery_works(), cache.get("works") or [])
+        # 진단용 더미는 숨김
+        works = [w for w in works if str(w.get("title") or "") != "API진단작품"]
         if not works:
             st.info("아직 올라온 작품이 없어요. 먼저 '내 작품 올리기'에서 공유해 보세요!")
         else:
@@ -1958,7 +2121,7 @@ elif page == "🖼️ 6. 작품 공유·발표":
                 default=[],
             )
             shown = [w for w in works if not filter_kind or w.get("kind") in filter_kind]
-            st.caption(f"총 {len(shown)}개")
+            st.caption(f"총 {len(shown)}개 · 공유 시트 + 이 기기 임시 저장")
             cols = st.columns(2)
             for i, w in enumerate(shown):
                 with cols[i % 2]:
@@ -1966,14 +2129,26 @@ elif page == "🖼️ 6. 작품 공유·발표":
                     st.caption(f"{w.get('name', '')} · {w.get('kind', '')}")
                     if w.get("desc"):
                         st.write(w["desc"])
+                    shown_img = False
                     img_rel = w.get("image_path") or ""
                     img_abs = BASE / img_rel if img_rel else None
                     if img_abs and img_abs.exists():
                         st.image(str(img_abs), use_container_width=True)
+                        shown_img = True
+                    elif w.get("image_data_url"):
+                        st.image(w["image_data_url"], use_container_width=True)
+                        shown_img = True
                     elif w.get("url"):
+                        if str(w["url"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")) or "http" in str(w["url"]).lower():
+                            try:
+                                st.image(w["url"], use_container_width=True)
+                                shown_img = True
+                            except Exception:
+                                pass
                         st.markdown(f"[이미지 링크 열기]({w['url']})")
-                        if str(w["url"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
-                            st.image(w["url"], use_container_width=True)
+                        shown_img = True
+                    if not shown_img:
+                        st.caption("이미지 미리보기가 없어요.")
                     st.divider()
 
     with talk_tab:
@@ -2336,7 +2511,7 @@ elif page == "📎 참고자료":
         현재 앱의 저장 구분 키:
         - 수집기: `classId=collector-submissions-2026` (수집기 전용 Apps Script)
         - 학습지: `classId=worksheet-submissions-2026` (수집기 전용 Apps Script)
-        - 작품 공유: `classId=gallery-submissions-2026` (수집기 전용 Apps Script)
+        - 작품 공유: `classId=gallery-submissions-2026` / `objectName=gallery-works` (수집기 전용 Apps Script)
         - 생기부 모아 제출: `classId=student-record-submissions-2026`  
           → **생기부 전용 Apps Script** / 시트명 **`생기부`** (수집기와 저장소 분리)
           → 앱 CSV 수합 다운로드도 가능 (`assets/student_records/`)
