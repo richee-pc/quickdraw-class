@@ -1180,12 +1180,35 @@ elif page == "📝 학습지":
         accuracy = st.text_input("최종 정확도(%)", placeholder="예: 84.5")
         best_tip = st.text_area("내가 찾은 성능 향상 팁 1가지", height=80)
 
-        st.markdown("### 4) 성찰 · 생기부용 한 줄")
-        fail_case = st.text_area("못 맞힌 그림과 이유 가설", height=90)
-        reflection = st.text_area("AI가 틀린 이유와 느낀 점", height=90)
+        st.markdown("### 4) 생성형 AI로 기능 개선한 성장 과정")
+        ai_tool = st.text_input("사용한 생성형 AI", placeholder="예: ChatGPT / Gemini / Claude")
+        ai_prompt = st.text_area(
+            "생성형 AI에게 물은 질문(프롬프트)",
+            placeholder="예: 예측 확률이 낮을 때 다시 그리기 힌트를 출력하는 코드를 짜줘",
+            height=90,
+        )
+        feature_added = st.text_area(
+            "내가 추가/개선한 기능",
+            placeholder="예: 낮은 확신도일 때 '잘 모르겠어요' 안내 추가",
+            height=80,
+        )
+        code_change = st.text_area(
+            "코드에서 바꾼 점 / AI 답변을 어떻게 수정했는지",
+            placeholder="예: 함수 이름을 우리 코드에 맞게 바꾸고 임계값을 0.45로 조정함",
+            height=90,
+        )
+        after_effect = st.text_area(
+            "개선 후 좋아진 점",
+            placeholder="예: 확신이 낮을 때 사용자에게 재시도를 안내할 수 있게 됨",
+            height=80,
+        )
+
+        st.markdown("### 5) 성찰 · 생기부용 한 줄")
+        fail_case = st.text_area("못 맞힌 그림과 이유 가설", height=80)
+        reflection = st.text_area("AI가 틀린 이유와 느낀 점", height=80)
         record_line = st.text_area(
             "생기부용 한 줄 (결과 카드 마지막 문장)",
-            placeholder="예: OO 게임을 pet_snack 테마로 만들고 정확도 86%를 얻은 뒤 오인식 원인을 분석함",
+            placeholder="예: OO 게임을 만든 뒤 Gemini 도움으로 낮은 확신도 안내 기능을 추가·개선함",
             height=90,
         )
 
@@ -1219,6 +1242,11 @@ elif page == "📝 학습지":
                             "experiment_note": experiment_note.strip(),
                             "accuracy": accuracy.strip(),
                             "best_tip": best_tip.strip(),
+                            "ai_tool": ai_tool.strip(),
+                            "ai_prompt": ai_prompt.strip(),
+                            "feature_added": feature_added.strip(),
+                            "code_change": code_change.strip(),
+                            "after_effect": after_effect.strip(),
                             "fail_case": fail_case.strip(),
                             "reflection": reflection.strip(),
                             "record_line": record_line.strip(),
@@ -1588,25 +1616,23 @@ elif page == "💻 5. Colab 퀵드로우":
     st.divider()
     st.markdown(
         """
-        ### 실습 순서 (학생마다 다른 결과물이 나와요)
+        ### 실습 순서 (성장 과정이 생기부에 남아요)
         1. **준비물 설치**
-        2. **내 정보·테마 정하기** — 이름 / 게임 제목 / `THEME_KEY` / 탐구 초점
-        3. **그림 데이터 가져오기** — 내가 고른 테마 클래스만 로드
-        3.5 **(선택) 수집기 JSON 합치기** — 내 그림을 모델에 추가
-        4. **데이터 살펴보기**
-        5. **학습 준비** — 정규화
-        6. **내 실험 설정 + 학습** — epochs / batch / filters가 실제 학습에 반영
-        7. **성적 확인**
-        8. **펜마우스로 그려서 맞히기!** — 그림판에 **내 게임 제목** 표시
-        9. **성찰 + 생기부용 결과 카드 저장** — `.md` / `.json` 다운로드
+        2. **내 정보·테마 정하기**
+        3. **그림 데이터 가져오기** (+ 선택: 수집기 합치기)
+        4. **데이터 살펴보기 → 학습 준비 → 모델 학습 → 성적 확인**
+        5. **기본 그림판으로 맞히기**
+        6. **🌱 생성형 AI로 기능 개선하기 (성장 미션)**
+           - 문제 발견 → AI에게 묻기 → 코드 적용 → 개선 버전 테스트 → 성장 로그
+        7. **성찰 + 생기부용 결과 카드 저장** (`.md` / `.json`)
 
         > 💡 처음엔 `모두 실행`보다 **한 셀씩** 실행을 권장합니다.
-        > 마지막 **결과 카드**를 학습지·생기부 설문에 그대로 옮겨 적으면 학생별 기록이 달라집니다.
+        > 개별성의 핵심은 테마/숫자가 아니라 **생성형 AI로 어떤 기능을 추가·수정했는지**입니다.
         """
     )
     st.info(
-        "개별성 포인트: 같은 수업이어도 **테마·실험 숫자·실패 사례**가 다르면 "
-        "생기부 문장도 달라집니다. 결과 카드의 ‘생기부용 한 줄’을 꼭 저장하세요."
+        "성장 기록 예시: “Gemini에게 낮은 확신도 안내 문구를 물어본 뒤 코드를 수정해 "
+        "‘잘 모르겠어요’ 기능을 추가함.” → 학생마다 질문·기능·수정 내용이 달라집니다."
     )
 
 # ------------------------------------------------------------------ 작품 공유·발표·만족도
@@ -1743,8 +1769,8 @@ elif page == "🖼️ 6. 작품 공유·발표":
 
         st.info(
             "왼쪽은 만족도 조사, 오른쪽은 생기부 기록용 설문입니다. "
-            "Colab **결과 카드**(게임 제목·테마·정확도·실패 사례·한 줄 성찰)를 보고 적으면 "
-            "학생마다 다른 기록이 됩니다. 둘 다 참여해 주세요! 🎓"
+            "Colab 결과 카드의 **생성형 AI 성장 과정**(무엇을 물어봤고, 어떤 기능을 추가·수정했는지)을 "
+            "중심으로 적으면 학생마다 다른 기록이 됩니다. 둘 다 참여해 주세요! 🎓"
         )
 
 # ------------------------------------------------------------------ 참고자료
