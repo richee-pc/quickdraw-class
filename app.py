@@ -192,6 +192,89 @@ def save_student_record_submission(item: dict, files: list[tuple[str, bytes]]) -
     return STUDENT_RECORD_INDEX
 
 
+STUDENT_RECORD_CSV_HEADERS = [
+    "제출시각",
+    "이름",
+    "학급",
+    "번호",
+    "생기부용_한줄",
+    "게임제목",
+    "테마",
+    "정확도",
+    "사용_생성형AI",
+    "추가_개선기능",
+    "개선효과",
+    "코랩_추가메모",
+    "OT_팀워크",
+    "AI원리",
+    "편향_수집기",
+    "퀵드로우_펜마우스",
+    "미드저니",
+    "공유_발표",
+    "추가메모",
+    "업로드파일",
+]
+
+
+def load_student_record_submissions() -> list[dict]:
+    if not STUDENT_RECORD_INDEX.exists():
+        return []
+    try:
+        data = json.loads(STUDENT_RECORD_INDEX.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _activity_note(acts: dict, key: str) -> str:
+    block = acts.get(key) or {}
+    if not block.get("enabled"):
+        return ""
+    return str(block.get("note") or "").strip()
+
+
+def flatten_student_record_row(item: dict) -> list[str]:
+    acts = item.get("activities") or {}
+    colab = acts.get("colab") or {}
+    return [
+        str(item.get("submittedAt") or ""),
+        str(item.get("name") or ""),
+        str(item.get("class") or ""),
+        str(item.get("number") or ""),
+        str(item.get("record_line") or ""),
+        str(colab.get("game_title") or ""),
+        str(colab.get("theme_key") or ""),
+        str(colab.get("accuracy") or ""),
+        str(colab.get("ai_tool") or ""),
+        str(colab.get("feature_added") or ""),
+        str(colab.get("effect") or ""),
+        str(colab.get("extra") or ""),
+        _activity_note(acts, "ot"),
+        _activity_note(acts, "principle"),
+        _activity_note(acts, "bias_collector"),
+        _activity_note(acts, "quickdraw_penmouse"),
+        _activity_note(acts, "midjourney"),
+        _activity_note(acts, "share_present"),
+        str(item.get("free_note") or ""),
+        ", ".join(item.get("uploaded_names") or []),
+    ]
+
+
+def student_records_to_csv_bytes(items: list[dict] | None = None) -> bytes:
+    """Build spreadsheet-friendly CSV (UTF-8 BOM for Excel/Sheets)."""
+    import csv
+    from io import StringIO
+
+    rows = items if items is not None else load_student_record_submissions()
+    buf = StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(STUDENT_RECORD_CSV_HEADERS)
+    for item in rows:
+        writer.writerow(flatten_student_record_row(item))
+    # Excel/Sheets Korean-friendly BOM
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
 def _init_principle_progress() -> None:
     if "principle_done" not in st.session_state:
         st.session_state.principle_done = {f"m{i}": False for i in range(1, 7)}
@@ -2031,22 +2114,32 @@ elif page == "🖼️ 6. 작품 공유·발표":
                         for k, v in activities.items()
                     },
                 }
-                ok, msg = post_json(
-                    COLLECTOR_API_URL,
-                    {
-                        "action": "append",
-                        "classId": STUDENT_RECORD_CLASS_ID,
-                        "objectName": "student-record-hub",
-                        "records": [
-                            {
-                                "studentId": f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip(),
-                                "vec": [],
-                                "meta": meta,
-                                "createdAt": item["submittedAt"],
-                            }
-                        ],
-                    },
-                )
+                # 새 Apps Script(생기부 시트) 우선, 미배포 환경은 append로 폴백
+                payload_new = {
+                    "action": "append_student_record",
+                    "classId": STUDENT_RECORD_CLASS_ID,
+                    "objectName": "student-record-hub",
+                    "targetSheet": "생기부",
+                    "alsoBackup": True,
+                    "records": [
+                        {
+                            "studentId": f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip(),
+                            "vec": [],
+                            "meta": meta,
+                            "createdAt": item["submittedAt"],
+                        }
+                    ],
+                }
+                ok, msg = post_json(COLLECTOR_API_URL, payload_new)
+                if (not ok) or ("unsupported action" in (msg or "")):
+                    payload_fallback = dict(payload_new)
+                    payload_fallback["action"] = "append"
+                    ok, msg = post_json(COLLECTOR_API_URL, payload_fallback)
+                    if ok:
+                        st.info(
+                            "원격에는 기본 저장소로 전송됐어요. "
+                            "「생기부」전용 시트를 쓰려면 Apps Script에 `apps_script/Code.gs`를 배포해 주세요."
+                        )
                 if ok:
                     st.success("생기부 기록이 한곳에 제출되었어요! 선생님에게 전달됩니다.")
                     st.balloons()
@@ -2055,6 +2148,38 @@ elif page == "🖼️ 6. 작품 공유·발표":
                     st.caption(msg[:200])
                 with st.expander("내가 제출한 요약 보기"):
                     st.json(meta)
+
+        st.divider()
+        st.markdown("### 👩‍🏫 선생님용 · 생기부 수합")
+        st.caption(
+            "학생 제출을 스프레드시트용 CSV로 내려받거나, Apps Script `생기부` 시트에 자동 정리되도록 연결하세요."
+        )
+        local_rows = load_student_record_submissions()
+        st.write(f"이 앱에 저장된 제출 수: **{len(local_rows)}**건")
+        st.download_button(
+            "⬇️ 생기부 수합 CSV 다운로드 (엑셀/시트에 열기)",
+            data=student_records_to_csv_bytes(local_rows),
+            file_name=f"생기부_수합_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+        with st.expander("구글 시트「생기부」자동 연동 방법"):
+            st.markdown(
+                """
+                1. 연결된 스프레드시트에서 `확장 프로그램 → Apps Script` 열기  
+                2. 저장소 파일 `apps_script/Code.gs` 내용으로 **전체 교체** 후 저장  
+                3. 웹 앱 **새 배포/배포 수정**  
+                4. 학생이 다시 제출하면 시트 이름 **`생기부`** 에 한 줄씩 쌓입니다  
+
+                자세한 절차: 저장소의 `생기부_스프레드시트_연동_가이드.md`
+                """
+            )
+            if local_rows:
+                st.dataframe(
+                    [dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(r))) for r in local_rows[:30]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
 
 # ------------------------------------------------------------------ 참고자료
@@ -2109,7 +2234,10 @@ elif page == "📎 참고자료":
         - 수집기: `classId=collector-submissions-2026`
         - 학습지: `classId=worksheet-submissions-2026`
         - 작품 공유: `classId=gallery-submissions-2026`
-        - 생기부 모아 제출: `classId=student-record-submissions-2026` (파일: `assets/student_records/`)
+        - 생기부 모아 제출: `classId=student-record-submissions-2026`  
+          → Apps Script 업그레이드 후 스프레드시트 시트명 **`생기부`** 에 보기 좋게 저장  
+          → 앱에서 CSV 수합 다운로드도 가능 (`assets/student_records/`)
+        - Apps Script 코드: `apps_script/Code.gs` / 안내: `생기부_스프레드시트_연동_가이드.md`
 
         확인 방법:
         1. Apps Script 편집기에서 해당 웹앱 프로젝트 열기  
