@@ -7,3 +7,6 @@ data/
 assets/manuscript/images/extracted/
 assets/gallery/images/*
 !assets/gallery/images/.gitkeep
+assets/student_records/files/*
+!assets/student_records/files/.gitkeep
+assets/student_records/submissions.json
