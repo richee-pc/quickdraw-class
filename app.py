@@ -2356,9 +2356,9 @@ elif page == "🔒 교사용 생기부":
     st.caption("학생 화면과 분리된 기능입니다. PIN으로 잠겨 있어요.")
 
     try:
-        teacher_pin = str(st.secrets.get("TEACHER_PIN", "qd2026"))
+        teacher_pin = str(st.secrets.get("TEACHER_PIN", "qde2026"))
     except Exception:
-        teacher_pin = "qd2026"
+        teacher_pin = "qde2026"
 
     if "teacher_unlocked" not in st.session_state:
         st.session_state.teacher_unlocked = False
@@ -2371,7 +2371,6 @@ elif page == "🔒 교사용 생기부":
                 st.rerun()
             else:
                 st.error("PIN이 올바르지 않아요.")
-        st.info("기본 PIN은 `qd2026` 입니다. Streamlit secrets의 `TEACHER_PIN`으로 바꿀 수 있어요.")
     else:
         if st.button("잠금"):
             st.session_state.teacher_unlocked = False

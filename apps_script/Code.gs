@@ -155,20 +155,25 @@ function flattenStudentRecord_(r) {
 
 function appendStudentRecords_(records) {
   const sh = getStudentRecordSheet_();
+  const width = STUDENT_RECORD_HEADERS.length;
   records.forEach(function (r) {
-    const row = flattenStudentRecord_(r);
-    const nextRow = sh.getLastRow() + 1;
-    const range = sh.getRange(nextRow, 1, nextRow, row.length);
-    // 모든 값을 문자열로 넣어 학급(1-1)이 날짜로 변환되지 않게 함
+    var row = flattenStudentRecord_(r).map(function (v) {
+      return v === null || v === undefined ? "" : String(v);
+    });
+    // 헤더 열 수와 맞추기
+    if (row.length < width) {
+      while (row.length < width) row.push("");
+    } else if (row.length > width) {
+      row = row.slice(0, width);
+    }
+    var last = sh.getLastRow() + 1;
+    // offset(rowOffset, columnOffset, numRows, numColumns) — 행 수 1로 고정
+    var range = sh.getRange(last, 1).offset(0, 0, 1, width);
     range.setNumberFormat("@");
-    range.setValues([
-      row.map(function (v) {
-        return String(v);
-      }),
-    ]);
+    range.setValues([row]);
   });
   try {
-    sh.autoResizeColumns(1, Math.min(STUDENT_RECORD_HEADERS.length, 12));
+    sh.autoResizeColumns(1, Math.min(width, 12));
   } catch (e) {}
   return records.length;
 }
