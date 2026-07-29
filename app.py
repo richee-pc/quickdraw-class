@@ -49,6 +49,11 @@ QUICKDRAW_URL = "https://quickdraw.withgoogle.com"
 PEN_MOUSE_MANUAL_URL = "http://www.penandmouse.co.kr/bbs/board.php?bo_table=61&wr_id=10"
 COLLECTOR_FILE = "나만의_퀵드로우_수집기.html"
 COLLECTOR_API_URL = "https://script.google.com/macros/s/AKfycbzPP6GHuqSHltZxutD8qyt8-TW_F5HNU1-2jLtkxEMPa-H8ufKdMzbl6GnCC1Lnq3pA/exec"
+# 생기부 모아 제출 전용 Apps Script (이미지 수집기와 분리된 스프레드시트)
+STUDENT_RECORD_API_URL = (
+    "https://script.google.com/macros/s/"
+    "AKfycbzRhdAiLGTcI0SRsusUdti6V7VwPuSBiBcc7gKKTKmCdRuYtLMfxY69xWbQh4uvuihzXw/exec"
+)
 COLLECTOR_CLASS_ID = "collector-submissions-2026"
 WORKSHEET_CLASS_ID = "worksheet-submissions-2026"
 GALLERY_CLASS_ID = "gallery-submissions-2026"
@@ -2114,13 +2119,13 @@ elif page == "🖼️ 6. 작품 공유·발표":
                         for k, v in activities.items()
                     },
                 }
-                # 새 Apps Script(생기부 시트) 우선, 미배포 환경은 append로 폴백
-                payload_new = {
+                # 생기부 전용 Apps Script/시트로만 전송 (이미지 수집기와 분리)
+                payload_record = {
                     "action": "append_student_record",
                     "classId": STUDENT_RECORD_CLASS_ID,
                     "objectName": "student-record-hub",
                     "targetSheet": "생기부",
-                    "alsoBackup": True,
+                    "alsoBackup": False,
                     "records": [
                         {
                             "studentId": f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip(),
@@ -2130,21 +2135,19 @@ elif page == "🖼️ 6. 작품 공유·발표":
                         }
                     ],
                 }
-                ok, msg = post_json(COLLECTOR_API_URL, payload_new)
+                ok, msg = post_json(STUDENT_RECORD_API_URL, payload_record)
                 if (not ok) or ("unsupported action" in (msg or "")):
-                    payload_fallback = dict(payload_new)
+                    payload_fallback = dict(payload_record)
                     payload_fallback["action"] = "append"
-                    ok, msg = post_json(COLLECTOR_API_URL, payload_fallback)
-                    if ok:
-                        st.info(
-                            "원격에는 기본 저장소로 전송됐어요. "
-                            "「생기부」전용 시트를 쓰려면 Apps Script에 `apps_script/Code.gs`를 배포해 주세요."
-                        )
+                    ok, msg = post_json(STUDENT_RECORD_API_URL, payload_fallback)
                 if ok:
-                    st.success("생기부 기록이 한곳에 제출되었어요! 선생님에게 전달됩니다.")
+                    st.success(
+                        "생기부 기록이 전용 시트에 제출되었어요! "
+                        "(이미지 수집기와 다른 스프레드시트입니다)"
+                    )
                     st.balloons()
                 else:
-                    st.warning("로컬 저장은 완료했지만 원격 전송에 실패했을 수 있어요. 선생님께 알려 주세요.")
+                    st.warning("로컬 저장은 완료했지만 생기부 시트 전송에 실패했을 수 있어요. 선생님께 알려 주세요.")
                     st.caption(msg[:200])
                 with st.expander("내가 제출한 요약 보기"):
                     st.json(meta)
@@ -2152,7 +2155,8 @@ elif page == "🖼️ 6. 작품 공유·발표":
         st.divider()
         st.markdown("### 👩‍🏫 선생님용 · 생기부 수합")
         st.caption(
-            "학생 제출을 스프레드시트용 CSV로 내려받거나, Apps Script `생기부` 시트에 자동 정리되도록 연결하세요."
+            "학생 제출은 **생기부 전용 구글시트**로 전송됩니다. "
+            "CSV 다운로드는 이 앱 로컬 백업용입니다."
         )
         local_rows = load_student_record_submissions()
         st.write(f"이 앱에 저장된 제출 수: **{len(local_rows)}**건")
@@ -2163,15 +2167,12 @@ elif page == "🖼️ 6. 작품 공유·발표":
             mime="text/csv",
             use_container_width=True,
         )
-        with st.expander("구글 시트「생기부」자동 연동 방법"):
+        with st.expander("구글 시트「생기부」저장 위치"):
             st.markdown(
                 """
-                1. 연결된 스프레드시트에서 `확장 프로그램 → Apps Script` 열기  
-                2. 저장소 파일 `apps_script/Code.gs` 내용으로 **전체 교체** 후 저장  
-                3. 웹 앱 **새 배포/배포 수정**  
-                4. 학생이 다시 제출하면 시트 이름 **`생기부`** 에 한 줄씩 쌓입니다  
-
-                자세한 절차: 저장소의 `생기부_스프레드시트_연동_가이드.md`
+                - **생기부 모아 제출** → 전용 Apps Script / 시트 탭 **`생기부`**
+                - **이미지 수집기·학습지·갤러리** → 기존 수집기 Apps Script (다른 저장소)
+                - 두 저장소는 분리되어 있습니다.
                 """
             )
             if local_rows:
@@ -2231,12 +2232,12 @@ elif page == "📎 참고자료":
         현재 제출은 **Google Drive 폴더 파일**이 아니라, 연결된 **Apps Script의 저장소(대부분 Google 스프레드시트)**로 들어갑니다.
 
         현재 앱의 저장 구분 키:
-        - 수집기: `classId=collector-submissions-2026`
-        - 학습지: `classId=worksheet-submissions-2026`
-        - 작품 공유: `classId=gallery-submissions-2026`
+        - 수집기: `classId=collector-submissions-2026` (수집기 전용 Apps Script)
+        - 학습지: `classId=worksheet-submissions-2026` (수집기 전용 Apps Script)
+        - 작품 공유: `classId=gallery-submissions-2026` (수집기 전용 Apps Script)
         - 생기부 모아 제출: `classId=student-record-submissions-2026`  
-          → Apps Script 업그레이드 후 스프레드시트 시트명 **`생기부`** 에 보기 좋게 저장  
-          → 앱에서 CSV 수합 다운로드도 가능 (`assets/student_records/`)
+          → **생기부 전용 Apps Script** / 시트명 **`생기부`** (수집기와 저장소 분리)
+          → 앱 CSV 수합 다운로드도 가능 (`assets/student_records/`)
         - Apps Script 코드: `apps_script/Code.gs` / 안내: `생기부_스프레드시트_연동_가이드.md`
 
         확인 방법:
