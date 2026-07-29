@@ -1169,12 +1169,25 @@ elif page == "📝 학습지":
         bias_issue = st.text_area("문제/오인식 사례", placeholder="예: 특정 모양만 잘 맞힘", height=90)
         bias_fix = st.text_area("개선 방법", placeholder="예: 크기·위치·모양을 다양하게 추가", height=90)
 
-        st.markdown("### 3) 코랩 실습 결과")
+        st.markdown("### 3) 코랩 실습 결과 (결과 카드에서 옮겨 적기)")
+        game_title = st.text_input("내 게임 제목", placeholder="예: 민수의 낙서 탐정")
+        theme_key = st.text_input("선택한 테마(THEME_KEY)", placeholder="예: pet_snack / home_sky / sea_pet / full_mix")
+        experiment_note = st.text_area(
+            "내 실험 설정과 이유",
+            placeholder="예: epochs=3, filters=[32,64] — 정확도를 더 올려보고 싶어서",
+            height=80,
+        )
         accuracy = st.text_input("최종 정확도(%)", placeholder="예: 84.5")
-        best_tip = st.text_area("내가 찾은 성능 향상 팁 1가지", height=90)
+        best_tip = st.text_area("내가 찾은 성능 향상 팁 1가지", height=80)
 
-        st.markdown("### 4) 마무리")
-        reflection = st.text_area("AI가 틀린 이유와 느낀 점", height=120)
+        st.markdown("### 4) 성찰 · 생기부용 한 줄")
+        fail_case = st.text_area("못 맞힌 그림과 이유 가설", height=90)
+        reflection = st.text_area("AI가 틀린 이유와 느낀 점", height=90)
+        record_line = st.text_area(
+            "생기부용 한 줄 (결과 카드 마지막 문장)",
+            placeholder="예: OO 게임을 pet_snack 테마로 만들고 정확도 86%를 얻은 뒤 오인식 원인을 분석함",
+            height=90,
+        )
 
         submit = st.form_submit_button("📨 선생님께 제출")
     st.markdown("</div>", unsafe_allow_html=True)
@@ -1201,9 +1214,14 @@ elif page == "📝 학습지":
                             "bias_before": bias_before.strip(),
                             "bias_issue": bias_issue.strip(),
                             "bias_fix": bias_fix.strip(),
+                            "game_title": game_title.strip(),
+                            "theme_key": theme_key.strip(),
+                            "experiment_note": experiment_note.strip(),
                             "accuracy": accuracy.strip(),
                             "best_tip": best_tip.strip(),
+                            "fail_case": fail_case.strip(),
                             "reflection": reflection.strip(),
+                            "record_line": record_line.strip(),
                         },
                         "createdAt": datetime.now(timezone.utc).isoformat(),
                     }
@@ -1570,19 +1588,25 @@ elif page == "💻 5. Colab 퀵드로우":
     st.divider()
     st.markdown(
         """
-        ### 실습 순서 (노트북 7단계)
-        1. **준비물 설치** — Gradio 그림판 도구 설치
-        2. **그림 데이터 가져오기** — 수업용 소형 샘플(~3MB) 다운로드
-        2.5 **(선택) 수집기 JSON 합치기** — 기본 건너뜀
-        3. **데이터 살펴보기** — 샘플 그림 확인
-        4. **학습 준비** — 정규화
-        5. **AI 두뇌 만들고 학습** — 빠른 설정(`N_PER_CLASS=800`, `EPOCHS=2`)
-        6. **성적 확인**
-        7. **펜마우스로 그려서 맞히기!** — Gradio 그림판 링크(`*.gradio.live`)로 실행
+        ### 실습 순서 (학생마다 다른 결과물이 나와요)
+        1. **준비물 설치**
+        2. **내 정보·테마 정하기** — 이름 / 게임 제목 / `THEME_KEY` / 탐구 초점
+        3. **그림 데이터 가져오기** — 내가 고른 테마 클래스만 로드
+        3.5 **(선택) 수집기 JSON 합치기** — 내 그림을 모델에 추가
+        4. **데이터 살펴보기**
+        5. **학습 준비** — 정규화
+        6. **내 실험 설정 + 학습** — epochs / batch / filters가 실제 학습에 반영
+        7. **성적 확인**
+        8. **펜마우스로 그려서 맞히기!** — 그림판에 **내 게임 제목** 표시
+        9. **성찰 + 생기부용 결과 카드 저장** — `.md` / `.json` 다운로드
 
         > 💡 처음엔 `모두 실행`보다 **한 셀씩** 실행을 권장합니다.
-        > 7단계 셀이 계속 실행 중으로 보이는 것은 그림판 서버가 켜져 있어서 **정상**입니다. `gradio.live` 링크를 사용하세요.
+        > 마지막 **결과 카드**를 학습지·생기부 설문에 그대로 옮겨 적으면 학생별 기록이 달라집니다.
         """
+    )
+    st.info(
+        "개별성 포인트: 같은 수업이어도 **테마·실험 숫자·실패 사례**가 다르면 "
+        "생기부 문장도 달라집니다. 결과 카드의 ‘생기부용 한 줄’을 꼭 저장하세요."
     )
 
 # ------------------------------------------------------------------ 작품 공유·발표·만족도
@@ -1719,7 +1743,8 @@ elif page == "🖼️ 6. 작품 공유·발표":
 
         st.info(
             "왼쪽은 만족도 조사, 오른쪽은 생기부 기록용 설문입니다. "
-            "둘 다 참여해 주세요. 고마워요! 🎓"
+            "Colab **결과 카드**(게임 제목·테마·정확도·실패 사례·한 줄 성찰)를 보고 적으면 "
+            "학생마다 다른 기록이 됩니다. 둘 다 참여해 주세요! 🎓"
         )
 
 # ------------------------------------------------------------------ 참고자료
