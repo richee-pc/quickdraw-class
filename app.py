@@ -57,6 +57,7 @@ GALLERY_FILE = BASE / "assets" / "gallery" / "works.json"
 GALLERY_IMG_DIR = BASE / "assets" / "gallery" / "images"
 PRE_SURVEY_QR = BASE / "assets" / "survey" / "pre_survey_qr.png"
 POST_SURVEY_QR = BASE / "assets" / "survey" / "post_survey_qr.png"
+STUDENT_RECORD_SURVEY_QR = BASE / "assets" / "survey" / "student_record_survey_qr.png"
 PRE_SURVEY_URL = (
     "https://docs.google.com/forms/d/e/"
     "1FAIpQLScbVMtwaj4T3rg_UTZEm8TPENLX0d3W0BvOm4bS3cDtfFzi0w/viewform"
@@ -65,6 +66,7 @@ POST_SURVEY_URL = (
     "https://docs.google.com/forms/d/e/"
     "1FAIpQLSdMAEoJZfGDIpM3-F0lKsxttJAWmDvFnQAuk9SN0AyG5R2FSw/viewform"
 )
+STUDENT_RECORD_SURVEY_URL = "https://forms.gle/TXkTfUFxkRu2p5HD7"
 
 
 def show_survey_qr(path: Path, caption: str, url: str, width: int = 420) -> None:
@@ -1587,7 +1589,7 @@ elif page == "💻 5. Colab 퀵드로우":
 elif page == "🖼️ 6. 작품 공유·발표":
     st.markdown('<div class="section-chip">SHOWCASE · SURVEY</div>', unsafe_allow_html=True)
     st.title("🖼️ 작품 공유 · 발표 · 만족도")
-    st.caption("친구 작품을 보고, 발표하고, 만족도 조사 QR로 오늘 수업을 남겨 주세요")
+    st.caption("친구 작품을 보고, 발표하고, 만족도·생기부 설문으로 오늘 수업을 남겨 주세요")
 
     share_tab, gallery_tab, talk_tab, survey_tab = st.tabs(
         ["📤 내 작품 올리기", "👀 친구 작품 보기", "🎤 발표 질문", "😊 만족도 조사"]
@@ -1697,10 +1699,28 @@ elif page == "🖼️ 6. 작품 공유·발표":
         )
 
     with survey_tab:
-        st.subheader("오늘 수업 만족도 조사")
-        st.caption("수업이 끝나면 QR을 스캔해 참여해 주세요")
-        show_survey_qr(POST_SURVEY_QR, "만족도 조사 QR", POST_SURVEY_URL, width=420)
-        st.info("QR을 스캔하거나 위 버튼으로 설문에 참여해 주세요. 고마워요! 🎓")
+        st.subheader("오늘 수업 설문")
+        st.caption("수업이 끝나면 아래 설문에 순서대로 참여해 주세요")
+
+        sat_col, record_col = st.columns(2)
+        with sat_col:
+            st.markdown("#### 😊 만족도 조사")
+            st.caption("오늘 수업 만족도·피드백")
+            show_survey_qr(POST_SURVEY_QR, "만족도 조사 QR", POST_SURVEY_URL, width=320)
+        with record_col:
+            st.markdown("#### 📝 생기부 기록용 설문")
+            st.caption("오늘 활동 성찰 · 개별 기록용")
+            show_survey_qr(
+                STUDENT_RECORD_SURVEY_QR,
+                "생기부 기록용 설문 QR",
+                STUDENT_RECORD_SURVEY_URL,
+                width=320,
+            )
+
+        st.info(
+            "왼쪽은 만족도 조사, 오른쪽은 생기부 기록용 설문입니다. "
+            "둘 다 참여해 주세요. 고마워요! 🎓"
+        )
 
 # ------------------------------------------------------------------ 참고자료
 elif page == "📎 참고자료":
