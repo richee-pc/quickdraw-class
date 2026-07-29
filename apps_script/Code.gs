@@ -1,12 +1,10 @@
 /**
- * 퀵드로우 수업용 Apps Script
- * - 기존 수집기/학습지/갤러리: collector_records 시트에 저장
- * - 생기부 모아 제출: "생기부" 시트에 보기 좋은 열로 저장
- *
- * 배포: 스프레드시트 → 확장 프로그램 → Apps Script → 이 파일 붙여넣기 → 웹 앱 배포
+ * 생기부 전용 Apps Script
+ * - 시트명: 생기부
+ * - 코랩 결과 카드 + 활동 메모를 열 단위로 저장
+ * - 학급(1-1 등)이 날짜로 바뀌지 않도록 텍스트 서식 적용
  */
 
-const COLLECTOR_SHEET = "collector_records";
 const STUDENT_RECORD_SHEET = "생기부";
 const STUDENT_RECORD_CLASS_ID = "student-record-submissions-2026";
 
@@ -18,11 +16,27 @@ const STUDENT_RECORD_HEADERS = [
   "생기부용_한줄",
   "게임제목",
   "테마",
+  "탐구초점",
   "정확도",
+  "epochs",
+  "batch",
+  "filters",
+  "실험이유",
   "사용_생성형AI",
+  "개선전_문제",
+  "AI질문요약",
   "추가_개선기능",
+  "코랩적용방법",
+  "코드변경요약",
   "개선효과",
+  "AI답변수정",
+  "성장한줄",
+  "잘맞힌그림",
+  "못맞힌그림",
+  "실패가설",
+  "개선아이디어",
   "코랩_추가메모",
+  "수집기추가장수",
   "OT_팀워크",
   "AI원리",
   "편향_수집기",
@@ -40,61 +54,91 @@ function json_(obj) {
   );
 }
 
-function getOrCreateSheet_(name, headers) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sh = ss.getSheetByName(name);
-  if (!sh) {
-    sh = ss.insertSheet(name);
-    if (headers && headers.length) {
-      sh.appendRow(headers);
-      sh.setFrozenRows(1);
-      sh.getRange(1, 1, 1, headers.length).setFontWeight("bold");
-    }
-  } else if (headers && headers.length && sh.getLastRow() === 0) {
-    sh.appendRow(headers);
-    sh.setFrozenRows(1);
-    sh.getRange(1, 1, 1, headers.length).setFontWeight("bold");
-  }
-  return sh;
-}
-
-function getCollectorSheet_() {
-  return getOrCreateSheet_(COLLECTOR_SHEET, [
-    "classId",
-    "objectName",
-    "studentId",
-    "createdAt",
-    "vecJson",
-    "metaJson",
-  ]);
-}
-
-function getStudentRecordSheet_() {
-  return getOrCreateSheet_(STUDENT_RECORD_SHEET, STUDENT_RECORD_HEADERS);
-}
-
 function noteFromActivity_(act) {
   if (!act || !act.enabled) return "";
   return act.note || "";
 }
 
-function flattenStudentRecord_(classId, objectName, r) {
+function shortText_(v, maxLen) {
+  const s = v === null || v === undefined ? "" : String(v);
+  if (!s) return "";
+  return s.length > maxLen ? s.slice(0, maxLen) + "…" : s;
+}
+
+function getStudentRecordSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(STUDENT_RECORD_SHEET);
+  const want = STUDENT_RECORD_HEADERS.join("\u0001");
+
+  if (!sh) {
+    sh = ss.insertSheet(STUDENT_RECORD_SHEET);
+    sh.appendRow(STUDENT_RECORD_HEADERS);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, STUDENT_RECORD_HEADERS.length).setFontWeight("bold");
+    return sh;
+  }
+
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const haveArr = sh.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+  const have = haveArr.filter(function (x) {
+    return String(x || "") !== "";
+  }).join("\u0001");
+
+  if (have && have !== want) {
+    const stamp = Utilities.formatDate(new Date(), "Asia/Seoul", "yyyyMMdd_HHmm");
+    sh.setName(STUDENT_RECORD_SHEET + "_이전백업_" + stamp);
+    sh = ss.insertSheet(STUDENT_RECORD_SHEET);
+    sh.appendRow(STUDENT_RECORD_HEADERS);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, STUDENT_RECORD_HEADERS.length).setFontWeight("bold");
+  } else if (sh.getLastRow() === 0) {
+    sh.appendRow(STUDENT_RECORD_HEADERS);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, STUDENT_RECORD_HEADERS.length).setFontWeight("bold");
+  }
+  return sh;
+}
+
+function flattenStudentRecord_(r) {
   const meta = r.meta || {};
   const acts = meta.activities || {};
   const colab = acts.colab || {};
+  const card = meta.colab_card || colab.parsed_profile || {};
+  const growth = card.growth_log || meta.growth_log || {};
+
   return [
     meta.submittedAt || r.createdAt || new Date().toISOString(),
-    meta.name || "",
-    meta.class || "",
+    meta.name || card.student_name || "",
+    meta.class || card.class_info || "",
     meta.number || "",
-    meta.record_line || "",
-    colab.game_title || "",
-    colab.theme_key || "",
+    meta.record_line || card.one_line_for_record || growth.growth_one_liner || "",
+    colab.game_title || card.game_title || "",
+    colab.theme_key || card.theme_key || "",
+    card.focus || colab.focus || "",
     colab.accuracy || "",
-    colab.ai_tool || "",
-    colab.feature_added || "",
-    colab.effect || "",
+    colab.epochs != null ? colab.epochs : card.epochs != null ? card.epochs : "",
+    colab.batch_size != null ? colab.batch_size : card.batch_size != null ? card.batch_size : "",
+    Array.isArray(colab.filters)
+      ? colab.filters.join(",")
+      : Array.isArray(card.filters)
+        ? card.filters.join(",")
+        : colab.filters || card.filters || "",
+    colab.experiment_reason || card.experiment_reason || "",
+    colab.ai_tool || growth.ai_tool || "",
+    growth.problem_before || colab.problem_before || "",
+    shortText_(growth.ai_prompt_used || colab.ai_prompt_used || "", 180),
+    colab.feature_added || growth.feature_added || "",
+    growth.how_applied_in_colab || colab.how_applied || "",
+    growth.code_change_summary || colab.code_change || "",
+    colab.effect || growth.after_effect || "",
+    growth.ai_help_note || colab.ai_help_note || "",
+    growth.growth_one_liner || "",
+    card.success_drawing || colab.success_drawing || "",
+    card.fail_drawing || colab.fail_drawing || "",
+    card.fail_reason || colab.fail_reason || "",
+    card.improvement_idea || colab.improvement_idea || "",
     colab.extra || "",
+    card.collector_added != null ? card.collector_added : "",
     noteFromActivity_(acts.ot),
     noteFromActivity_(acts.principle),
     noteFromActivity_(acts.bias_collector),
@@ -104,38 +148,28 @@ function flattenStudentRecord_(classId, objectName, r) {
     meta.free_note || "",
     (meta.uploaded_names || []).join(", "),
     r.studentId || "",
-  ];
-}
-
-function appendStudentRecords_(classId, objectName, records) {
-  const sh = getStudentRecordSheet_();
-  // 헤더가 없거나 예전 형식이면 보장
-  if (sh.getLastRow() === 0) {
-    sh.appendRow(STUDENT_RECORD_HEADERS);
-    sh.setFrozenRows(1);
-  }
-  records.forEach(function (r) {
-    sh.appendRow(flattenStudentRecord_(classId, objectName, r));
+  ].map(function (v) {
+    return v === null || v === undefined ? "" : v;
   });
-  // 보기 좋게 열 너비 자동
-  try {
-    sh.autoResizeColumns(1, STUDENT_RECORD_HEADERS.length);
-  } catch (e) {}
-  return records.length;
 }
 
-function appendCollectorRecords_(classId, objectName, records) {
-  const sh = getCollectorSheet_();
+function appendStudentRecords_(records) {
+  const sh = getStudentRecordSheet_();
   records.forEach(function (r) {
-    sh.appendRow([
-      classId,
-      objectName,
-      r.studentId || "anonymous",
-      r.createdAt || new Date().toISOString(),
-      JSON.stringify(r.vec || []),
-      JSON.stringify(r.meta || {}),
+    const row = flattenStudentRecord_(r);
+    const nextRow = sh.getLastRow() + 1;
+    const range = sh.getRange(nextRow, 1, nextRow, row.length);
+    // 모든 값을 문자열로 넣어 학급(1-1)이 날짜로 변환되지 않게 함
+    range.setNumberFormat("@");
+    range.setValues([
+      row.map(function (v) {
+        return String(v);
+      }),
     ]);
   });
+  try {
+    sh.autoResizeColumns(1, Math.min(STUDENT_RECORD_HEADERS.length, 12));
+  } catch (e) {}
   return records.length;
 }
 
@@ -145,32 +179,9 @@ function doPost(e) {
     if (body.action !== "append" && body.action !== "append_student_record") {
       return json_({ ok: false, error: "unsupported action" });
     }
-    const classId = body.classId || "collector-submissions-2026";
-    const objectName = body.objectName || "object";
     const records = body.records || [];
-
-    const isStudentRecord =
-      body.action === "append_student_record" ||
-      classId === STUDENT_RECORD_CLASS_ID ||
-      objectName === "student-record-hub" ||
-      body.targetSheet === "생기부";
-
-    let saved = 0;
-    if (isStudentRecord) {
-      saved = appendStudentRecords_(classId, objectName, records);
-      // 백업용으로 collector_records에도 meta 원본 저장(선택)
-      if (body.alsoBackup !== false) {
-        appendCollectorRecords_(classId, objectName, records);
-      }
-    } else {
-      saved = appendCollectorRecords_(classId, objectName, records);
-    }
-
-    return json_({
-      ok: true,
-      saved: saved,
-      sheet: isStudentRecord ? STUDENT_RECORD_SHEET : COLLECTOR_SHEET,
-    });
+    const saved = appendStudentRecords_(records);
+    return json_({ ok: true, saved: saved, sheet: STUDENT_RECORD_SHEET });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
@@ -179,42 +190,22 @@ function doPost(e) {
 function doGet(e) {
   try {
     const action = ((e.parameter && e.parameter.action) || "").toLowerCase();
-    if (action === "list_student_records") {
-      const sh = getStudentRecordSheet_();
-      const values = sh.getDataRange().getValues();
-      const headers = values[0] || STUDENT_RECORD_HEADERS;
-      const out = [];
-      for (let i = 1; i < values.length; i++) {
-        const row = {};
-        headers.forEach(function (h, idx) {
-          row[h] = values[i][idx];
-        });
-        out.push(row);
-      }
-      return json_({ ok: true, sheet: STUDENT_RECORD_SHEET, records: out });
+    if (action !== "list_student_records" && action !== "list") {
+      return json_({ ok: false, error: "unsupported action" });
     }
-
-    if (action !== "list") return json_({ ok: false, error: "unsupported action" });
-
-    const classId = e.parameter.classId || "collector-submissions-2026";
-    const objectName = e.parameter.objectName || "object";
-    const sh = getCollectorSheet_();
+    const sh = getStudentRecordSheet_();
     const values = sh.getDataRange().getValues();
+    if (!values.length) return json_({ ok: true, sheet: STUDENT_RECORD_SHEET, records: [] });
+    const headers = values[0];
     const out = [];
     for (let i = 1; i < values.length; i++) {
-      const cId = values[i][0];
-      const obj = values[i][1];
-      if (cId !== classId || obj !== objectName) continue;
-      out.push({
-        classId: cId,
-        objectName: obj,
-        studentId: values[i][2],
-        createdAt: values[i][3],
-        vec: JSON.parse(values[i][4] || "[]"),
-        meta: JSON.parse(values[i][5] || "{}"),
+      const row = {};
+      headers.forEach(function (h, idx) {
+        row[String(h)] = values[i][idx];
       });
+      out.push(row);
     }
-    return json_({ ok: true, records: out });
+    return json_({ ok: true, sheet: STUDENT_RECORD_SHEET, records: out });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }

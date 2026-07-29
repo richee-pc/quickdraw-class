@@ -205,11 +205,27 @@ STUDENT_RECORD_CSV_HEADERS = [
     "생기부용_한줄",
     "게임제목",
     "테마",
+    "탐구초점",
     "정확도",
+    "epochs",
+    "batch",
+    "filters",
+    "실험이유",
     "사용_생성형AI",
+    "개선전_문제",
+    "AI질문요약",
     "추가_개선기능",
+    "코랩적용방법",
+    "코드변경요약",
     "개선효과",
+    "AI답변수정",
+    "성장한줄",
+    "잘맞힌그림",
+    "못맞힌그림",
+    "실패가설",
+    "개선아이디어",
     "코랩_추가메모",
+    "수집기추가장수",
     "OT_팀워크",
     "AI원리",
     "편향_수집기",
@@ -218,6 +234,7 @@ STUDENT_RECORD_CSV_HEADERS = [
     "공유_발표",
     "추가메모",
     "업로드파일",
+    "studentId",
 ]
 
 
@@ -238,22 +255,48 @@ def _activity_note(acts: dict, key: str) -> str:
     return str(block.get("note") or "").strip()
 
 
+def _short(text: object, n: int = 180) -> str:
+    s = "" if text is None else str(text)
+    return s if len(s) <= n else s[:n] + "…"
+
+
 def flatten_student_record_row(item: dict) -> list[str]:
     acts = item.get("activities") or {}
     colab = acts.get("colab") or {}
+    card = item.get("colab_card") or colab.get("parsed_profile") or {}
+    growth = card.get("growth_log") if isinstance(card.get("growth_log"), dict) else {}
+    filters = colab.get("filters", card.get("filters", ""))
+    if isinstance(filters, list):
+        filters = ",".join(str(x) for x in filters)
     return [
         str(item.get("submittedAt") or ""),
         str(item.get("name") or ""),
         str(item.get("class") or ""),
         str(item.get("number") or ""),
         str(item.get("record_line") or ""),
-        str(colab.get("game_title") or ""),
-        str(colab.get("theme_key") or ""),
+        str(colab.get("game_title") or card.get("game_title") or ""),
+        str(colab.get("theme_key") or card.get("theme_key") or ""),
+        str(card.get("focus") or colab.get("focus") or ""),
         str(colab.get("accuracy") or ""),
-        str(colab.get("ai_tool") or ""),
-        str(colab.get("feature_added") or ""),
-        str(colab.get("effect") or ""),
+        str(colab.get("epochs", card.get("epochs", ""))),
+        str(colab.get("batch_size", card.get("batch_size", ""))),
+        str(filters or ""),
+        str(colab.get("experiment_reason") or card.get("experiment_reason") or ""),
+        str(colab.get("ai_tool") or growth.get("ai_tool") or ""),
+        str(growth.get("problem_before") or colab.get("problem_before") or ""),
+        _short(growth.get("ai_prompt_used") or colab.get("ai_prompt_used") or ""),
+        str(colab.get("feature_added") or growth.get("feature_added") or ""),
+        str(growth.get("how_applied_in_colab") or colab.get("how_applied") or ""),
+        str(growth.get("code_change_summary") or colab.get("code_change") or ""),
+        str(colab.get("effect") or growth.get("after_effect") or ""),
+        str(growth.get("ai_help_note") or colab.get("ai_help_note") or ""),
+        str(growth.get("growth_one_liner") or ""),
+        str(card.get("success_drawing") or colab.get("success_drawing") or ""),
+        str(card.get("fail_drawing") or colab.get("fail_drawing") or ""),
+        str(card.get("fail_reason") or colab.get("fail_reason") or ""),
+        str(card.get("improvement_idea") or colab.get("improvement_idea") or ""),
         str(colab.get("extra") or ""),
+        str(card.get("collector_added", "")),
         _activity_note(acts, "ot"),
         _activity_note(acts, "principle"),
         _activity_note(acts, "bias_collector"),
@@ -262,6 +305,7 @@ def flatten_student_record_row(item: dict) -> list[str]:
         _activity_note(acts, "share_present"),
         str(item.get("free_note") or ""),
         ", ".join(item.get("uploaded_names") or []),
+        str(item.get("studentId") or f"{item.get('class', '')} {item.get('name', '')}".strip()),
     ]
 
 
@@ -276,8 +320,68 @@ def student_records_to_csv_bytes(items: list[dict] | None = None) -> bytes:
     writer.writerow(STUDENT_RECORD_CSV_HEADERS)
     for item in rows:
         writer.writerow(flatten_student_record_row(item))
-    # Excel/Sheets Korean-friendly BOM
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def fetch_student_records_from_sheet() -> tuple[bool, list[dict], str]:
+    """Fetch flattened rows from the dedicated 생기부 Apps Script."""
+    url = f"{STUDENT_RECORD_API_URL}?action=list_student_records"
+    try:
+        with urllib.request.urlopen(url, timeout=25) as res:
+            body = res.read().decode("utf-8", errors="ignore")
+        data = json.loads(body)
+        if not data.get("ok"):
+            return False, [], str(data.get("error") or body)
+        records = data.get("records") or []
+        return True, records if isinstance(records, list) else [], ""
+    except Exception as e:
+        return False, [], str(e)
+
+
+def build_saenggibu_prompt(row: dict) -> str:
+    """Create a generative-AI prompt to draft one student's 생기부 entry."""
+    def g(*keys, default=""):
+        for k in keys:
+            if k in row and str(row.get(k) or "").strip():
+                return str(row.get(k)).strip()
+        return default
+
+    evidence = []
+    mapping = [
+        ("게임/테마", f"{g('게임제목')} / {g('테마')}"),
+        ("정확도", g("정확도")),
+        ("실험설정", f"epochs={g('epochs')}, batch={g('batch')}, filters={g('filters')} / {g('실험이유')}"),
+        ("생성형AI 개선", f"{g('사용_생성형AI')} · {g('추가_개선기능')} · {g('개선효과')}"),
+        ("적용방법", g("코랩적용방법")),
+        ("실패/성찰", f"{g('못맞힌그림')} / {g('실패가설')} / {g('개선아이디어')}"),
+        ("편향·수집기", g("편향_수집기")),
+        ("미드저니", g("미드저니")),
+        ("발표/공유", g("공유_발표")),
+        ("학생 한줄", g("생기부용_한줄")),
+        ("추가메모", g("추가메모")),
+    ]
+    for label, val in mapping:
+        if val and val not in ("/", " / ", "epochs=, batch=, filters= /"):
+            evidence.append(f"- {label}: {val}")
+
+    return f"""당신은 고등학교 담임/교과 교사의 생기부(학교생활기록부) 작성 도우미입니다.
+아래 학생의 수업 활동 근거만 사용해, 과장 없이 구체적이고 관찰 가능한 문장으로 작성하세요.
+
+[학생]
+- 이름: {g('이름')}
+- 학급: {g('학급')}
+- 번호: {g('번호')}
+
+[활동 근거]
+{chr(10).join(evidence) if evidence else '- (근거 부족)'}
+
+[작성 요청]
+1) 교과 세특/창체 활동에 넣을 수 있는 한국어 문장 2~3개
+2) 각 문장은 80~120자 내외
+3) '열심히 했다' 같은 추상 표현 금지. 테마/실험/생성형AI 개선/편향 개선 등 구체 행동 포함
+4) 근거에 없는 내용은 만들지 말 것
+5) 마지막에 한 줄 요약 문장도 추가
+""".strip()
 
 
 def _init_principle_progress() -> None:
@@ -584,6 +688,7 @@ with st.sidebar:
             "📝 학습지",
             "🖥️ 수업 슬라이드",
             "📎 참고자료",
+            "🔒 교사용 생기부",
         ],
         label_visibility="collapsed",
     )
@@ -2057,6 +2162,7 @@ elif page == "🖼️ 6. 작품 공유·발표":
                 st.error("생기부용 한 줄 또는 코랩 결과 카드 파일 중 하나는 남겨 주세요.")
             else:
                 record_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+                growth = parsed_profile.get("growth_log", {}) if isinstance(parsed_profile.get("growth_log"), dict) else {}
                 activities = {
                     "ot": {"enabled": use_ot, "note": ot_note.strip() if use_ot else ""},
                     "principle": {"enabled": use_principle, "note": principle_note.strip() if use_principle else ""},
@@ -2076,23 +2182,40 @@ elif page == "🖼️ 6. 작품 공유·발표":
                         "feature_added": sr_feature.strip(),
                         "effect": sr_colab_effect.strip(),
                         "extra": sr_colab_extra.strip(),
+                        # 코랩 결과 카드 전체 필드도 함께 저장
+                        "focus": parsed_profile.get("focus", ""),
+                        "epochs": parsed_profile.get("epochs", ""),
+                        "batch_size": parsed_profile.get("batch_size", ""),
+                        "filters": parsed_profile.get("filters", ""),
+                        "experiment_reason": parsed_profile.get("experiment_reason", ""),
+                        "problem_before": growth.get("problem_before", ""),
+                        "ai_prompt_used": growth.get("ai_prompt_used", ""),
+                        "how_applied": growth.get("how_applied_in_colab", ""),
+                        "code_change": growth.get("code_change_summary", ""),
+                        "ai_help_note": growth.get("ai_help_note", ""),
+                        "success_drawing": parsed_profile.get("success_drawing", ""),
+                        "fail_drawing": parsed_profile.get("fail_drawing", ""),
+                        "fail_reason": parsed_profile.get("fail_reason", ""),
+                        "improvement_idea": parsed_profile.get("improvement_idea", ""),
                         "parsed_profile": parsed_profile,
                     },
                 }
+                student_id = f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip()
                 item = {
                     "id": record_id,
                     "submittedAt": datetime.now(timezone.utc).isoformat(),
                     "name": sr_name.strip(),
                     "class": sr_class.strip(),
                     "number": sr_number.strip(),
+                    "studentId": student_id,
                     "record_line": sr_record_line.strip(),
                     "free_note": sr_free.strip(),
                     "activities": activities,
+                    "colab_card": parsed_profile,
                     "uploaded_names": [n for n, _ in upload_blobs],
                 }
                 save_student_record_submission(item, upload_blobs)
 
-                # Apps Script에도 요약 전송 (파일 본문은 로컬 저장, meta에 핵심만)
                 meta = {
                     "submittedAt": item["submittedAt"],
                     "name": item["name"],
@@ -2101,20 +2224,13 @@ elif page == "🖼️ 6. 작품 공유·발표":
                     "record_line": item["record_line"],
                     "free_note": item["free_note"],
                     "uploaded_names": item["uploaded_names"],
+                    "colab_card": parsed_profile,
+                    "growth_log": growth,
                     "activities": {
                         k: (
                             {"enabled": v.get("enabled"), "note": v.get("note", "")}
                             if k != "colab"
-                            else {
-                                "enabled": True,
-                                "game_title": v.get("game_title"),
-                                "theme_key": v.get("theme_key"),
-                                "accuracy": v.get("accuracy"),
-                                "ai_tool": v.get("ai_tool"),
-                                "feature_added": v.get("feature_added"),
-                                "effect": v.get("effect"),
-                                "extra": v.get("extra"),
-                            }
+                            else {kk: vv for kk, vv in v.items() if kk != "parsed_profile"}
                         )
                         for k, v in activities.items()
                     },
@@ -2128,7 +2244,7 @@ elif page == "🖼️ 6. 작품 공유·발표":
                     "alsoBackup": False,
                     "records": [
                         {
-                            "studentId": f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip(),
+                            "studentId": student_id,
                             "vec": [],
                             "meta": meta,
                             "createdAt": item["submittedAt"],
@@ -2140,47 +2256,33 @@ elif page == "🖼️ 6. 작품 공유·발표":
                     payload_fallback = dict(payload_record)
                     payload_fallback["action"] = "append"
                     ok, msg = post_json(STUDENT_RECORD_API_URL, payload_fallback)
+
+                st.session_state["my_last_record_submit"] = {
+                    "ok": ok,
+                    "msg": msg[:300] if msg else "",
+                    "summary": dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(item))),
+                }
                 if ok:
-                    st.success(
-                        "생기부 기록이 전용 시트에 제출되었어요! "
-                        "(이미지 수집기와 다른 스프레드시트입니다)"
-                    )
+                    st.success("제출 완료! 아래 「내 제출 확인」에서 내용이 맞는지 봐 주세요.")
                     st.balloons()
                 else:
                     st.warning("로컬 저장은 완료했지만 생기부 시트 전송에 실패했을 수 있어요. 선생님께 알려 주세요.")
-                    st.caption(msg[:200])
-                with st.expander("내가 제출한 요약 보기"):
-                    st.json(meta)
+                    st.caption((msg or "")[:200])
 
-        st.divider()
-        st.markdown("### 👩‍🏫 선생님용 · 생기부 수합")
-        st.caption(
-            "학생 제출은 **생기부 전용 구글시트**로 전송됩니다. "
-            "CSV 다운로드는 이 앱 로컬 백업용입니다."
-        )
-        local_rows = load_student_record_submissions()
-        st.write(f"이 앱에 저장된 제출 수: **{len(local_rows)}**건")
-        st.download_button(
-            "⬇️ 생기부 수합 CSV 다운로드 (엑셀/시트에 열기)",
-            data=student_records_to_csv_bytes(local_rows),
-            file_name=f"생기부_수합_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-        with st.expander("구글 시트「생기부」저장 위치"):
-            st.markdown(
-                """
-                - **생기부 모아 제출** → 전용 Apps Script / 시트 탭 **`생기부`**
-                - **이미지 수집기·학습지·갤러리** → 기존 수집기 Apps Script (다른 저장소)
-                - 두 저장소는 분리되어 있습니다.
-                """
+        # 학생용: 본인 제출 확인만 (친구 목록/선생님 수합 UI 없음)
+        last = st.session_state.get("my_last_record_submit")
+        if last and isinstance(last.get("summary"), dict):
+            st.markdown("### ✅ 내 제출 확인")
+            st.caption("여기에 보이는 내용은 방금 내가 제출한 기록입니다. 다른 친구 내용은 보이지 않아요.")
+            if last.get("ok"):
+                st.success("구글 시트(생기부) 전송까지 완료된 상태입니다.")
+            else:
+                st.warning("시트 전송은 실패했을 수 있어요. 선생님께 확인해 주세요.")
+            st.dataframe(
+                [{"항목": k, "내용": v} for k, v in last["summary"].items() if str(v).strip()],
+                use_container_width=True,
+                hide_index=True,
             )
-            if local_rows:
-                st.dataframe(
-                    [dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(r))) for r in local_rows[:30]],
-                    use_container_width=True,
-                    hide_index=True,
-                )
 
 
 # ------------------------------------------------------------------ 참고자료
@@ -2246,6 +2348,117 @@ elif page == "📎 참고자료":
         3. `openById(...)` 또는 `getActiveSpreadsheet()` 대상 스프레드시트를 Drive에서 열기
         """
     )
+
+# ------------------------------------------------------------------ 교사용 생기부
+elif page == "🔒 교사용 생기부":
+    st.markdown('<div class="section-chip">TEACHER ONLY</div>', unsafe_allow_html=True)
+    st.title("🔒 교사용 · 생기부 수합 & AI 작성")
+    st.caption("학생 화면과 분리된 기능입니다. PIN으로 잠겨 있어요.")
+
+    try:
+        teacher_pin = str(st.secrets.get("TEACHER_PIN", "qd2026"))
+    except Exception:
+        teacher_pin = "qd2026"
+
+    if "teacher_unlocked" not in st.session_state:
+        st.session_state.teacher_unlocked = False
+
+    if not st.session_state.teacher_unlocked:
+        pin = st.text_input("교사 PIN", type="password", placeholder="PIN 입력")
+        if st.button("입장", type="primary"):
+            if pin == teacher_pin:
+                st.session_state.teacher_unlocked = True
+                st.rerun()
+            else:
+                st.error("PIN이 올바르지 않아요.")
+        st.info("기본 PIN은 `qd2026` 입니다. Streamlit secrets의 `TEACHER_PIN`으로 바꿀 수 있어요.")
+    else:
+        if st.button("잠금"):
+            st.session_state.teacher_unlocked = False
+            st.rerun()
+
+        st.markdown("### 1) 구글 시트에서 학생 기록 불러오기")
+        if st.button("🔄 생기부 시트 새로고침", type="primary"):
+            ok_sheet, sheet_rows, err = fetch_student_records_from_sheet()
+            st.session_state["teacher_sheet_rows"] = sheet_rows if ok_sheet else []
+            st.session_state["teacher_sheet_err"] = "" if ok_sheet else err
+            st.session_state["teacher_sheet_ok"] = ok_sheet
+
+        ok_sheet = st.session_state.get("teacher_sheet_ok")
+        sheet_rows = st.session_state.get("teacher_sheet_rows") or []
+        err = st.session_state.get("teacher_sheet_err") or ""
+
+        if ok_sheet is False and err:
+            st.warning(f"시트 불러오기 실패: {err}")
+            st.caption("생기부 Apps Script에 최신 `apps_script/Code.gs`가 배포됐는지 확인해 주세요.")
+        elif sheet_rows:
+            st.success(f"시트에서 {len(sheet_rows)}건을 불러왔어요.")
+            st.dataframe(sheet_rows, use_container_width=True, hide_index=True)
+        else:
+            st.info("아직 불러온 데이터가 없어요. 위 새로고침을 눌러 주세요.")
+
+        local_rows = load_student_record_submissions()
+        st.download_button(
+            "⬇️ 로컬 백업 CSV 다운로드",
+            data=student_records_to_csv_bytes(local_rows),
+            file_name=f"생기부_수합_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            mime="text/csv",
+        )
+
+        st.markdown("### 2) 생성형 AI로 생기부 문장 만들기")
+        st.caption("학생 1명을 고르면, Gemini/ChatGPT에 바로 붙여넣을 프롬프트가 만들어집니다.")
+
+        source_rows = sheet_rows or [
+            dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(r))) for r in local_rows
+        ]
+        if not source_rows:
+            st.warning("작성할 학생 데이터가 없습니다. 시트 새로고침 또는 학생 제출을 먼저 진행해 주세요.")
+        else:
+            labels = [
+                f"{r.get('학급', '')} {r.get('이름', '')} ({r.get('번호', '')}) · {str(r.get('생기부용_한줄', ''))[:24]}"
+                for r in source_rows
+            ]
+            pick = st.selectbox(
+                "학생 선택",
+                options=list(range(len(source_rows))),
+                format_func=lambda i: labels[i],
+            )
+            chosen = source_rows[int(pick)]
+            prompt = build_saenggibu_prompt(chosen)
+            st.text_area("생성형 AI에 붙여넣을 프롬프트", value=prompt, height=320)
+            st.download_button(
+                "⬇️ 이 학생 프롬프트 .txt 저장",
+                data=prompt.encode("utf-8"),
+                file_name=f"생기부_프롬프트_{chosen.get('이름', 'student')}.txt",
+                mime="text/plain",
+            )
+            b1, b2 = st.columns(2)
+            with b1:
+                st.link_button("Gemini 열기", "https://gemini.google.com/", use_container_width=True)
+            with b2:
+                st.link_button("ChatGPT 열기", "https://chatgpt.com/", use_container_width=True)
+
+            if st.button("📦 전체 학생 프롬프트 묶음 만들기"):
+                bundle = []
+                for r in source_rows:
+                    bundle.append("=" * 60)
+                    bundle.append(f"학생: {r.get('이름')} / {r.get('학급')}")
+                    bundle.append(build_saenggibu_prompt(r))
+                    bundle.append("")
+                st.session_state["teacher_prompt_bundle"] = "\n".join(bundle)
+            if st.session_state.get("teacher_prompt_bundle"):
+                st.download_button(
+                    "⬇️ 전체 프롬프트 묶음 다운로드",
+                    data=st.session_state["teacher_prompt_bundle"].encode("utf-8"),
+                    file_name=f"생기부_전체프롬프트_{datetime.now().strftime('%Y%m%d_%H%M')}.txt",
+                    mime="text/plain",
+                )
+
+        st.markdown("### 3) 배포 안내")
+        st.info(
+            "코랩 카드 상세 열(실험설정·성장로그·실패성찰 등)과 학급 텍스트 저장 수정을 쓰려면 "
+            "생기부 전용 Apps Script에 저장소의 최신 `apps_script/Code.gs`를 **다시 배포**해 주세요."
+        )
 
 st.sidebar.divider()
 st.sidebar.caption("© 커스텀 퀵 드로우 수업 · Streamlit")
