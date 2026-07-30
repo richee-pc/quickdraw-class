@@ -2076,7 +2076,7 @@ elif page == "🖼️ 6. 작품 공유·발표":
     st.caption("친구 작품을 보고, 발표하고, 만족도 조사와 생기부 기록을 한곳에서 남겨 주세요")
 
     share_tab, gallery_tab, talk_tab, survey_tab, record_tab = st.tabs(
-        ["📤 내 작품 올리기", "👀 친구 작품 보기", "🎤 발표 질문", "😊 만족도 조사", "📝 생기부 모아 제출"]
+        ["📤 내 작품 올리기", "👀 친구 작품 보기", "🎤 발표 질문", "😊 만족도 조사", "📝 생기부 기록"]
     )
 
     with share_tab:
@@ -2670,8 +2670,9 @@ elif page == "📎 참고자료":
         - 수집기: `classId=collector-submissions-2026` (수집기 전용 Apps Script)
         - 학습지: `classId=worksheet-submissions-2026` (수집기 전용 Apps Script)
         - 작품 공유: `classId=gallery-submissions-2026` / `objectName=gallery-works` (수집기 전용 Apps Script)
-        - 생기부 모아 제출: `classId=student-record-submissions-2026`  
+        - 생기부 설문/제출: `classId=student-record-submissions-2026`  
           → **생기부 전용 Apps Script** / 시트명 **`생기부`** (수집기와 저장소 분리)
+          → 학생 메뉴 **「📋 생기부 설문」** 제출분이 여기로 모입니다
           → 앱 CSV 수합 다운로드도 가능 (`assets/student_records/`)
         - Apps Script 코드: `apps_script/Code.gs` / 안내: `생기부_스프레드시트_연동_가이드.md`
 
