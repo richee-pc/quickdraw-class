@@ -474,6 +474,55 @@ def fetch_student_records_from_sheet() -> tuple[bool, list[dict], str]:
         return False, [], str(e)
 
 
+def post_student_record_to_sheet(item: dict) -> tuple[bool, str]:
+    """Send one 생기부 record (hub or survey form) to the dedicated sheet."""
+    growth = item.get("colab_card", {}).get("growth_log") if isinstance(item.get("colab_card"), dict) else {}
+    if not isinstance(growth, dict):
+        growth = item.get("growth_log") if isinstance(item.get("growth_log"), dict) else {}
+    activities = item.get("activities") or {}
+    meta = {
+        "submittedAt": item.get("submittedAt"),
+        "name": item.get("name"),
+        "class": item.get("class"),
+        "number": item.get("number"),
+        "record_line": item.get("record_line"),
+        "free_note": item.get("free_note"),
+        "uploaded_names": item.get("uploaded_names") or [],
+        "source": item.get("source") or "",
+        "colab_card": item.get("colab_card") or {},
+        "growth_log": growth,
+        "activities": {
+            k: (
+                {"enabled": v.get("enabled"), "note": v.get("note", "")}
+                if k != "colab"
+                else {kk: vv for kk, vv in v.items() if kk != "parsed_profile"}
+            )
+            for k, v in activities.items()
+        },
+    }
+    payload = {
+        "action": "append_student_record",
+        "classId": STUDENT_RECORD_CLASS_ID,
+        "objectName": item.get("objectName") or "student-record-survey",
+        "targetSheet": "생기부",
+        "alsoBackup": False,
+        "records": [
+            {
+                "studentId": item.get("studentId") or "",
+                "vec": [],
+                "meta": meta,
+                "createdAt": item.get("submittedAt") or datetime.now(timezone.utc).isoformat(),
+            }
+        ],
+    }
+    ok, msg = post_json(STUDENT_RECORD_API_URL, payload)
+    if (not ok) or ("unsupported action" in (msg or "")):
+        payload_fallback = dict(payload)
+        payload_fallback["action"] = "append"
+        ok, msg = post_json(STUDENT_RECORD_API_URL, payload_fallback)
+    return ok, msg
+
+
 def build_saenggibu_prompt(row: dict) -> str:
     """Create a generative-AI prompt to draft one student's 생기부 entry."""
     def g(*keys, default=""):
@@ -821,6 +870,7 @@ with st.sidebar:
             "🎀 4. 미드저니 아트",
             "💻 5. Colab 퀵드로우",
             "🖼️ 6. 작품 공유·발표",
+            "📋 생기부 설문",
             "📝 학습지",
             "🖥️ 수업 슬라이드",
             "📎 참고자료",
@@ -836,7 +886,7 @@ with st.sidebar:
         "11:00 편향 실습·MJ 계정\n\n"
         "13:00 미드저니 작품 실습\n\n"
         "14:20 Colab 퀵드로우\n\n"
-        "15:30 공유·발표·만족도"
+        "15:30 공유·발표·생기부 설문"
     )
 
 
@@ -2186,269 +2236,161 @@ elif page == "🖼️ 6. 작품 공유·발표":
         )
 
     with record_tab:
-        st.subheader("📝 생기부 모아 제출")
-        st.caption(
-            "코랩에서 받은 결과 카드 파일을 올리고, "
-            "편향 실습·미드저니·발표 등 다른 활동에서 남기고 싶은 내용까지 한곳에 모아 제출합니다."
+        st.subheader("📝 생기부 기록")
+        st.info(
+            "코랩 변수에 직접 쓰기 어렵다면, 왼쪽 메뉴 **「📋 생기부 설문」**에서 "
+            "설문처럼 작성한 뒤 **선생님께 제출**해 주세요. 제출 내용은 생기부 시트로 모입니다."
         )
         st.markdown(
             """
             <div class="hero">
-              <h3>📒 오늘 활동 → 개별 생기부 근거 모음</h3>
-              <p>① 코랩 결과 카드 업로드 → ② 다른 활동 기록 추가 → ③ 한 번에 제출</p>
+              <h3>📒 생기부 설문으로 작성하기</h3>
+              <p>기본 정보 → 코랩·성장 미션 → 성찰 → 다른 활동 → 생기부용 한 줄 → 제출</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
-
-        st.markdown("### ① 코랩 결과 카드 업로드")
-        st.caption("Colab 10단계에서 받은 `quickdraw_result_card_이름.json` 또는 `.md` 파일을 올려 주세요.")
-        uploaded_cards = st.file_uploader(
-            "결과 카드 파일 (여러 개 가능)",
-            type=["json", "md", "txt"],
-            accept_multiple_files=True,
-            key="student_record_card_files",
-        )
-
-        parsed_profile: dict = {}
-        card_preview = ""
-        upload_blobs: list[tuple[str, bytes]] = []
-        if uploaded_cards:
-            for uf in uploaded_cards:
-                data, text = parse_colab_result_upload(uf)
-                upload_blobs.append((uf.name, uf.getvalue()))
-                if not parsed_profile and isinstance(data, dict) and (
-                    "student_name" in data or "game_title" in data or "growth_log" in data
-                ):
-                    parsed_profile = data
-                if not card_preview:
-                    card_preview = text[:2500]
-            if parsed_profile:
-                st.success("JSON 결과 카드를 읽었어요. 아래 칸에 일부 내용이 미리 채워질 수 있습니다.")
-                with st.expander("업로드한 결과 카드 미리보기", expanded=False):
-                    st.code(card_preview or json.dumps(parsed_profile, ensure_ascii=False, indent=2)[:2500])
-            elif card_preview:
-                with st.expander("업로드한 파일 미리보기", expanded=False):
-                    st.code(card_preview)
-
-        growth = parsed_profile.get("growth_log", {}) if isinstance(parsed_profile.get("growth_log"), dict) else {}
-        default_name = str(parsed_profile.get("student_name") or "")
-        default_class = str(parsed_profile.get("class_info") or "")
-        default_game = str(parsed_profile.get("game_title") or "")
-        default_theme = str(parsed_profile.get("theme_key") or "")
-        default_acc = ""
-        if parsed_profile.get("accuracy") is not None:
-            try:
-                default_acc = f"{float(parsed_profile['accuracy']) * 100:.1f}"
-            except Exception:
-                default_acc = str(parsed_profile.get("accuracy"))
-        default_record_line = str(parsed_profile.get("one_line_for_record") or growth.get("growth_one_liner") or "")
-        default_feature = str(growth.get("feature_added") or "")
-        default_ai_tool = str(growth.get("ai_tool") or "")
-        default_after = str(growth.get("after_effect") or "")
-
-        with st.form("student-record-hub-form"):
-            st.markdown("### ② 기본 정보")
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                sr_name = st.text_input("이름", value=default_name, max_chars=30)
-            with c2:
-                sr_class = st.text_input("학년/반", value=default_class, max_chars=30)
-            with c3:
-                sr_number = st.text_input("번호(선택)", max_chars=10)
-
-            st.markdown("### ③ 코랩 활동 요약 (결과 카드 기준)")
-            sr_game = st.text_input("내 게임 제목", value=default_game)
-            sr_theme = st.text_input("테마(THEME_KEY)", value=default_theme)
-            sr_accuracy = st.text_input("정확도(%)", value=default_acc, placeholder="예: 86.5")
-            sr_ai_tool = st.text_input("사용한 생성형 AI", value=default_ai_tool, placeholder="예: Gemini")
-            sr_feature = st.text_area("추가/개선한 기능", value=default_feature, height=70)
-            sr_colab_effect = st.text_area("개선 후 좋아진 점", value=default_after, height=70)
-            sr_colab_extra = st.text_area(
-                "코랩에서 더 남기고 싶은 점",
-                placeholder="예: epochs=3으로 바꿔 정확도가 올랐고, CUSTOM ZONE에 힌트 문구를 넣었다",
-                height=80,
+        st.caption("예전 방식(결과 카드 파일 업로드)이 필요하면 아래를 펼쳐 주세요.")
+        with st.expander("결과 카드 파일로 제출하기 (선택)", expanded=False):
+            st.caption("Colab 10단계에서 받은 `quickdraw_result_card_이름.json` 또는 `.md` 파일을 올릴 수 있어요.")
+            uploaded_cards = st.file_uploader(
+                "결과 카드 파일 (여러 개 가능)",
+                type=["json", "md", "txt"],
+                accept_multiple_files=True,
+                key="student_record_card_files",
             )
 
-            st.markdown("### ④ 다른 활동에서 생기부에 넣고 싶은 내용")
-            st.caption("해당되는 활동을 체크하고, 구체적인 장면을 적어 주세요. (체크하지 않은 칸은 제출에서 제외)")
+            parsed_profile: dict = {}
+            card_preview = ""
+            upload_blobs: list[tuple[str, bytes]] = []
+            if uploaded_cards:
+                for uf in uploaded_cards:
+                    data, text = parse_colab_result_upload(uf)
+                    upload_blobs.append((uf.name, uf.getvalue()))
+                    if not parsed_profile and isinstance(data, dict) and (
+                        "student_name" in data or "game_title" in data or "growth_log" in data
+                    ):
+                        parsed_profile = data
+                    if not card_preview:
+                        card_preview = text[:2500]
+                if parsed_profile:
+                    st.success("JSON 결과 카드를 읽었어요.")
+                    with st.expander("업로드한 결과 카드 미리보기", expanded=False):
+                        st.code(card_preview or json.dumps(parsed_profile, ensure_ascii=False, indent=2)[:2500])
 
-            use_ot = st.checkbox("OT / 수업 규칙·팀워크에서 남길 내용", value=False)
-            ot_note = st.text_area(
-                "OT·팀워크 기록",
-                placeholder="예: 모둠에서 역할을 나눠 발표 준비를 했다",
-                height=70,
-            )
+            growth = parsed_profile.get("growth_log", {}) if isinstance(parsed_profile.get("growth_log"), dict) else {}
+            default_name = str(parsed_profile.get("student_name") or "")
+            default_class = str(parsed_profile.get("class_info") or "")
+            default_game = str(parsed_profile.get("game_title") or "")
+            default_theme = str(parsed_profile.get("theme_key") or "")
+            default_acc = ""
+            if parsed_profile.get("accuracy") is not None:
+                try:
+                    default_acc = f"{float(parsed_profile['accuracy']) * 100:.1f}"
+                except Exception:
+                    default_acc = str(parsed_profile.get("accuracy"))
+            default_record_line = str(parsed_profile.get("one_line_for_record") or growth.get("growth_one_liner") or "")
+            default_feature = str(growth.get("feature_added") or "")
+            default_ai_tool = str(growth.get("ai_tool") or "")
+            default_after = str(growth.get("after_effect") or "")
 
-            use_principle = st.checkbox("AI 원리(분류/학습/편향 개념)에서 남길 내용", value=False)
-            principle_note = st.text_area(
-                "AI 원리 기록",
-                placeholder="예: 규칙 기반 AI와 학습 기반 AI의 차이를 퀴즈로 확인했다",
-                height=70,
-            )
+            with st.form("student-record-hub-form"):
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    sr_name = st.text_input("이름", value=default_name, max_chars=30)
+                with c2:
+                    sr_class = st.text_input("학년/반", value=default_class, max_chars=30)
+                with c3:
+                    sr_number = st.text_input("번호(선택)", max_chars=10)
+                sr_game = st.text_input("내 게임 제목", value=default_game)
+                sr_theme = st.text_input("테마(THEME_KEY)", value=default_theme)
+                sr_accuracy = st.text_input("정확도(%)", value=default_acc, placeholder="예: 86.5")
+                sr_ai_tool = st.text_input("사용한 생성형 AI", value=default_ai_tool, placeholder="예: Gemini")
+                sr_feature = st.text_area("추가/개선한 기능", value=default_feature, height=70)
+                sr_colab_effect = st.text_area("개선 후 좋아진 점", value=default_after, height=70)
+                sr_record_line = st.text_area(
+                    "생기부용 한 줄 (가장 중요)",
+                    value=default_record_line,
+                    placeholder="예: 퀵드로우 게임을 만들고 Gemini 도움으로 낮은 확신도 안내 기능을 추가했다",
+                    height=90,
+                )
+                sr_free = st.text_area("추가로 남기고 싶은 말", height=70)
+                submit_record = st.form_submit_button("📨 결과 카드로 제출하기", type="primary")
 
-            use_bias = st.checkbox("데이터 편향 실습(수집기)에서 남길 내용", value=True)
-            bias_note = st.text_area(
-                "편향·수집기 기록",
-                placeholder="예: 비슷한 모양만 그리니 오인식이 늘어서 크기·방향을 다양하게 바꿨다",
-                height=80,
-            )
-
-            use_quickdraw = st.checkbox("퀵드로우·펜마우스 체험에서 남길 내용", value=False)
-            quickdraw_note = st.text_area(
-                "퀵드로우·펜마우스 기록",
-                placeholder="예: 펜마우스로 빠르게 그리는 연습 후 선 굵기 차이를 느꼈다",
-                height=70,
-            )
-
-            use_mj = st.checkbox("미드저니 아트에서 남길 내용", value=True)
-            mj_note = st.text_area(
-                "미드저니 기록",
-                placeholder="예: 프롬프트에 색감 단어를 바꿔 노트북 배경 스타일을 완성했다",
-                height=80,
-            )
-
-            use_share = st.checkbox("작품 공유·발표에서 남길 내용", value=False)
-            share_note = st.text_area(
-                "공유·발표 기록",
-                placeholder="예: 친구 작품과 비교하며 내 프롬프트의 강점을 설명했다",
-                height=70,
-            )
-
-            st.markdown("### ⑤ 최종 생기부용 문장")
-            sr_record_line = st.text_area(
-                "생기부용 한 줄 (가장 중요)",
-                value=default_record_line,
-                placeholder="예: 퀵드로우 게임을 만들고 Gemini 도움으로 낮은 확신도 안내 기능을 추가하며 데이터 편향도 개선했다",
-                height=90,
-            )
-            sr_free = st.text_area(
-                "추가로 남기고 싶은 말",
-                placeholder="선생님께 전하고 싶은 성장 포인트가 있으면 자유롭게 적어 주세요",
-                height=80,
-            )
-
-            submit_record = st.form_submit_button("📨 생기부 기록 한곳에 제출하기", type="primary")
-
-        if submit_record:
-            if not sr_name.strip():
-                st.error("이름은 꼭 입력해 주세요.")
-            elif not sr_record_line.strip() and not upload_blobs:
-                st.error("생기부용 한 줄 또는 코랩 결과 카드 파일 중 하나는 남겨 주세요.")
-            else:
-                record_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
-                growth = parsed_profile.get("growth_log", {}) if isinstance(parsed_profile.get("growth_log"), dict) else {}
-                activities = {
-                    "ot": {"enabled": use_ot, "note": ot_note.strip() if use_ot else ""},
-                    "principle": {"enabled": use_principle, "note": principle_note.strip() if use_principle else ""},
-                    "bias_collector": {"enabled": use_bias, "note": bias_note.strip() if use_bias else ""},
-                    "quickdraw_penmouse": {
-                        "enabled": use_quickdraw,
-                        "note": quickdraw_note.strip() if use_quickdraw else "",
-                    },
-                    "midjourney": {"enabled": use_mj, "note": mj_note.strip() if use_mj else ""},
-                    "share_present": {"enabled": use_share, "note": share_note.strip() if use_share else ""},
-                    "colab": {
-                        "enabled": True,
-                        "game_title": sr_game.strip(),
-                        "theme_key": sr_theme.strip(),
-                        "accuracy": sr_accuracy.strip(),
-                        "ai_tool": sr_ai_tool.strip(),
-                        "feature_added": sr_feature.strip(),
-                        "effect": sr_colab_effect.strip(),
-                        "extra": sr_colab_extra.strip(),
-                        # 코랩 결과 카드 전체 필드도 함께 저장
-                        "focus": parsed_profile.get("focus", ""),
-                        "epochs": parsed_profile.get("epochs", ""),
-                        "batch_size": parsed_profile.get("batch_size", ""),
-                        "filters": parsed_profile.get("filters", ""),
-                        "experiment_reason": parsed_profile.get("experiment_reason", ""),
-                        "problem_before": growth.get("problem_before", ""),
-                        "ai_prompt_used": growth.get("ai_prompt_used", ""),
-                        "how_applied": growth.get("how_applied_in_colab", ""),
-                        "code_change": growth.get("code_change_summary", ""),
-                        "ai_help_note": growth.get("ai_help_note", ""),
-                        "success_drawing": parsed_profile.get("success_drawing", ""),
-                        "fail_drawing": parsed_profile.get("fail_drawing", ""),
-                        "fail_reason": parsed_profile.get("fail_reason", ""),
-                        "improvement_idea": parsed_profile.get("improvement_idea", ""),
-                        "parsed_profile": parsed_profile,
-                    },
-                }
-                student_id = f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip()
-                item = {
-                    "id": record_id,
-                    "submittedAt": datetime.now(timezone.utc).isoformat(),
-                    "name": sr_name.strip(),
-                    "class": sr_class.strip(),
-                    "number": sr_number.strip(),
-                    "studentId": student_id,
-                    "record_line": sr_record_line.strip(),
-                    "free_note": sr_free.strip(),
-                    "activities": activities,
-                    "colab_card": parsed_profile,
-                    "uploaded_names": [n for n, _ in upload_blobs],
-                }
-                save_student_record_submission(item, upload_blobs)
-
-                meta = {
-                    "submittedAt": item["submittedAt"],
-                    "name": item["name"],
-                    "class": item["class"],
-                    "number": item["number"],
-                    "record_line": item["record_line"],
-                    "free_note": item["free_note"],
-                    "uploaded_names": item["uploaded_names"],
-                    "colab_card": parsed_profile,
-                    "growth_log": growth,
-                    "activities": {
-                        k: (
-                            {"enabled": v.get("enabled"), "note": v.get("note", "")}
-                            if k != "colab"
-                            else {kk: vv for kk, vv in v.items() if kk != "parsed_profile"}
-                        )
-                        for k, v in activities.items()
-                    },
-                }
-                # 생기부 전용 Apps Script/시트로만 전송 (이미지 수집기와 분리)
-                payload_record = {
-                    "action": "append_student_record",
-                    "classId": STUDENT_RECORD_CLASS_ID,
-                    "objectName": "student-record-hub",
-                    "targetSheet": "생기부",
-                    "alsoBackup": False,
-                    "records": [
-                        {
-                            "studentId": student_id,
-                            "vec": [],
-                            "meta": meta,
-                            "createdAt": item["submittedAt"],
-                        }
-                    ],
-                }
-                ok, msg = post_json(STUDENT_RECORD_API_URL, payload_record)
-                if (not ok) or ("unsupported action" in (msg or "")):
-                    payload_fallback = dict(payload_record)
-                    payload_fallback["action"] = "append"
-                    ok, msg = post_json(STUDENT_RECORD_API_URL, payload_fallback)
-
-                st.session_state["my_last_record_submit"] = {
-                    "ok": ok,
-                    "msg": msg[:300] if msg else "",
-                    "summary": dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(item))),
-                }
-                if ok:
-                    st.success("제출 완료! 아래 「내 제출 확인」에서 내용이 맞는지 봐 주세요.")
-                    st.balloons()
+            if submit_record:
+                if not sr_name.strip():
+                    st.error("이름은 꼭 입력해 주세요.")
+                elif not sr_record_line.strip() and not upload_blobs:
+                    st.error("생기부용 한 줄 또는 결과 카드 파일 중 하나는 남겨 주세요.")
                 else:
-                    st.warning("로컬 저장은 완료했지만 생기부 시트 전송에 실패했을 수 있어요. 선생님께 알려 주세요.")
-                    st.caption((msg or "")[:200])
+                    record_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+                    activities = {
+                        "ot": {"enabled": False, "note": ""},
+                        "principle": {"enabled": False, "note": ""},
+                        "bias_collector": {"enabled": False, "note": ""},
+                        "quickdraw_penmouse": {"enabled": False, "note": ""},
+                        "midjourney": {"enabled": False, "note": ""},
+                        "share_present": {"enabled": False, "note": ""},
+                        "colab": {
+                            "enabled": True,
+                            "game_title": sr_game.strip(),
+                            "theme_key": sr_theme.strip(),
+                            "accuracy": sr_accuracy.strip(),
+                            "ai_tool": sr_ai_tool.strip(),
+                            "feature_added": sr_feature.strip(),
+                            "effect": sr_colab_effect.strip(),
+                            "extra": "",
+                            "focus": parsed_profile.get("focus", ""),
+                            "epochs": parsed_profile.get("epochs", ""),
+                            "batch_size": parsed_profile.get("batch_size", ""),
+                            "filters": parsed_profile.get("filters", ""),
+                            "experiment_reason": parsed_profile.get("experiment_reason", ""),
+                            "problem_before": growth.get("problem_before", ""),
+                            "ai_prompt_used": growth.get("ai_prompt_used", ""),
+                            "how_applied": growth.get("how_applied_in_colab", ""),
+                            "code_change": growth.get("code_change_summary", ""),
+                            "ai_help_note": growth.get("ai_help_note", ""),
+                            "success_drawing": parsed_profile.get("success_drawing", ""),
+                            "fail_drawing": parsed_profile.get("fail_drawing", ""),
+                            "fail_reason": parsed_profile.get("fail_reason", ""),
+                            "improvement_idea": parsed_profile.get("improvement_idea", ""),
+                            "parsed_profile": parsed_profile,
+                        },
+                    }
+                    student_id = f"{sr_class.strip()} {sr_name.strip()} {sr_number.strip()}".strip()
+                    item = {
+                        "id": record_id,
+                        "submittedAt": datetime.now(timezone.utc).isoformat(),
+                        "name": sr_name.strip(),
+                        "class": sr_class.strip(),
+                        "number": sr_number.strip(),
+                        "studentId": student_id,
+                        "record_line": sr_record_line.strip(),
+                        "free_note": sr_free.strip(),
+                        "activities": activities,
+                        "colab_card": parsed_profile,
+                        "uploaded_names": [n for n, _ in upload_blobs] or ["[결과카드제출]"],
+                        "source": "result_card_upload",
+                        "objectName": "student-record-hub",
+                    }
+                    save_student_record_submission(item, upload_blobs)
+                    ok, msg = post_student_record_to_sheet(item)
+                    st.session_state["my_last_record_submit"] = {
+                        "ok": ok,
+                        "msg": msg[:300] if msg else "",
+                        "summary": dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(item))),
+                    }
+                    if ok:
+                        st.success("제출 완료!")
+                        st.balloons()
+                    else:
+                        st.warning("시트 전송에 실패했을 수 있어요.")
+                        st.caption((msg or "")[:200])
 
-        # 학생용: 본인 제출 확인만 (친구 목록/선생님 수합 UI 없음)
         last = st.session_state.get("my_last_record_submit")
         if last and isinstance(last.get("summary"), dict):
             st.markdown("### ✅ 내 제출 확인")
-            st.caption("여기에 보이는 내용은 방금 내가 제출한 기록입니다. 다른 친구 내용은 보이지 않아요.")
+            st.caption("방금 제출한 기록입니다. 다른 친구 내용은 보이지 않아요.")
             if last.get("ok"):
                 st.success("구글 시트(생기부) 전송까지 완료된 상태입니다.")
             else:
@@ -2458,6 +2400,222 @@ elif page == "🖼️ 6. 작품 공유·발표":
                 use_container_width=True,
                 hide_index=True,
             )
+
+
+# ------------------------------------------------------------------ 생기부 설문 (학생용)
+elif page == "📋 생기부 설문":
+    st.markdown('<div class="section-chip">STUDENT RECORD SURVEY</div>', unsafe_allow_html=True)
+    st.title("📋 생기부 설문")
+    st.caption("코랩에 직접 쓰기 어려워도 괜찮아요. 아래 설문만 채우고 「선생님께 제출」을 누르면 됩니다.")
+    st.markdown(
+        """
+        <div class="hero">
+          <h3>✍️ 오늘 활동 기록 → 선생님 생기부 시트</h3>
+          <p>아는 것부터 적어도 돼요. 별표(★)만 꼭 채우고, 나머지는 떠오르는 만큼 적어 주세요.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.form("saenggibu-survey-form", clear_on_submit=False):
+        st.markdown("### 0) 기본 정보")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            sv_name = st.text_input("★ 이름", max_chars=30, placeholder="예: 김민수")
+        with c2:
+            sv_class = st.text_input("학년/반", max_chars=30, placeholder="예: 1학년 3반")
+        with c3:
+            sv_number = st.text_input("번호(선택)", max_chars=10, placeholder="예: 12")
+
+        st.markdown("### 1) 코랩 · 게임 만들기")
+        sv_game = st.text_input("내 게임 제목", placeholder="예: 민수의 낙서 탐정")
+        sv_theme = st.selectbox(
+            "선택한 테마",
+            ["", "pet_snack", "home_sky", "sea_pet", "full_mix", "기타/모름"],
+            index=0,
+        )
+        sv_focus = st.selectbox(
+            "오늘 탐구 초점",
+            ["", "data_bias (데이터 편향)", "hyperparam (수치 실험)", "prediction_fail (예측 실패)", "기타/모름"],
+            index=0,
+        )
+        sv_experiment = st.text_area(
+            "실험 설정과 이유 (epochs, batch, filters 등)",
+            placeholder="예: epochs=2, filters=[16,32] — 수업 시간 안에 빠르게 결과를 보고 싶어서",
+            height=80,
+        )
+        sv_accuracy = st.text_input("최종 정확도(%)", placeholder="예: 84.5")
+        sv_tip = st.text_area("내가 찾은 성능 향상 팁 1가지", height=70, placeholder="예: 그림을 더 크고 진하게 그리니 잘 맞혔다")
+
+        st.markdown("### 2) 생성형 AI로 기능 개선 (성장 미션)")
+        sv_problem = st.text_area(
+            "★ 개선 전 불편했던 점 / 고치고 싶었던 점",
+            placeholder="예: AI가 자신 없을 때도 무조건 1등만 말해서 헷갈렸음",
+            height=80,
+        )
+        sv_ai_tool = st.selectbox(
+            "★ 사용한 생성형 AI",
+            ["", "Gemini", "ChatGPT", "Claude", "기타", "아직 안 씀"],
+            index=0,
+        )
+        sv_ai_prompt = st.text_area(
+            "생성형 AI에게 물은 질문(프롬프트) 요약",
+            placeholder="예: 예측 확률이 낮을 때 다시 그리기 힌트를 출력하는 코드를 짜줘",
+            height=70,
+        )
+        sv_feature = st.text_area(
+            "★ 내가 추가·개선한 기능",
+            placeholder="예: 낮은 확신도일 때 '잘 모르겠어요' 안내 추가",
+            height=70,
+        )
+        sv_how = st.text_area(
+            "코랩에 어떻게 적용했는지",
+            placeholder="예: AI 답변 중 필요한 부분만 CUSTOM ZONE에 붙여넣고 실행해 봄",
+            height=70,
+        )
+        sv_code = st.text_area(
+            "코드를 바꾼 점 / AI 답변을 어떻게 고쳤는지",
+            placeholder="예: 함수 이름을 우리 코드에 맞게 바꾸고 임계값을 0.45로 조정함",
+            height=70,
+        )
+        sv_effect = st.text_area(
+            "★ 개선 후 좋아진 점",
+            placeholder="예: 확신이 낮을 때 사용자에게 재시도를 안내할 수 있게 됨",
+            height=70,
+        )
+
+        st.markdown("### 3) 성찰")
+        sv_success = st.text_area("잘 맞힌 그림/상황", placeholder="예: cat를 크게 그렸더니 1등으로 잘 맞춤", height=70)
+        sv_fail = st.text_area("★ 못 맞힌 그림/상황", placeholder="예: fish를 너무 작게 그리니 다른 클래스로 착각함", height=70)
+        sv_fail_reason = st.text_area(
+            "★ 왜 틀렸을까? (가설)",
+            placeholder="예: 학습 데이터와 다른 크기·위치라서 특징을 잘못 본 것 같다",
+            height=70,
+        )
+        sv_improve = st.text_area("다음에 개선하고 싶은 점", placeholder="예: 크기·방향을 다양하게 추가해 편향을 줄이고 싶다", height=70)
+        sv_feel = st.text_area("AI가 틀린 이유와 느낀 점", height=70)
+
+        st.markdown("### 4) 다른 수업 활동 (해당되면)")
+        st.caption("해당되는 칸만 적어도 됩니다. 비워 두어도 제출할 수 있어요.")
+        sv_ot = st.text_area("OT·팀워크", placeholder="예: 모둠에서 역할을 나눠 발표 준비를 했다", height=60)
+        sv_principle = st.text_area("AI 원리(분류/학습/편향 개념)", placeholder="예: 규칙 기반과 학습 기반 AI 차이를 퀴즈로 확인했다", height=60)
+        sv_bias = st.text_area(
+            "데이터 편향·수집기 실습",
+            placeholder="예: 비슷한 모양만 그리니 오인식이 늘어서 크기·방향을 다양하게 바꿨다",
+            height=70,
+        )
+        sv_qd = st.text_area("퀵드로우·펜마우스 체험", placeholder="예: 펜마우스로 빠르게 그리는 연습 후 선 굵기 차이를 느꼈다", height=60)
+        sv_mj = st.text_area("미드저니 아트", placeholder="예: 프롬프트에 색감 단어를 바꿔 노트북 배경 스타일을 완성했다", height=70)
+        sv_share = st.text_area("작품 공유·발표", placeholder="예: 친구 작품과 비교하며 내 프롬프트의 강점을 설명했다", height=60)
+
+        st.markdown("### 5) 최종 문장")
+        sv_record = st.text_area(
+            "★ 생기부용 한 줄 (가장 중요)",
+            placeholder="예: 퀵드로우 게임을 만들고 Gemini 도움으로 낮은 확신도 안내 기능을 추가하며 데이터 편향도 개선했다",
+            height=100,
+        )
+        sv_free = st.text_area("선생님께 추가로 전하고 싶은 말 (선택)", height=70)
+
+        submitted = st.form_submit_button("📨 선생님께 제출", type="primary", use_container_width=True)
+
+    if submitted:
+        missing = []
+        if not sv_name.strip():
+            missing.append("이름")
+        if not sv_record.strip():
+            missing.append("생기부용 한 줄")
+        if missing:
+            st.error("필수 항목을 채워 주세요: " + ", ".join(missing))
+        else:
+            focus_raw = sv_focus.split(" ")[0] if sv_focus else ""
+            if focus_raw in ("기타/모름", ""):
+                focus_raw = ""
+            theme_raw = "" if sv_theme in ("", "기타/모름") else sv_theme
+            tip = sv_tip.strip()
+            feel = sv_feel.strip()
+            extra_bits = [x for x in [tip and f"성능팁: {tip}", feel and f"느낀점: {feel}"] if x]
+            activities = {
+                "ot": {"enabled": bool(sv_ot.strip()), "note": sv_ot.strip()},
+                "principle": {"enabled": bool(sv_principle.strip()), "note": sv_principle.strip()},
+                "bias_collector": {"enabled": bool(sv_bias.strip()), "note": sv_bias.strip()},
+                "quickdraw_penmouse": {"enabled": bool(sv_qd.strip()), "note": sv_qd.strip()},
+                "midjourney": {"enabled": bool(sv_mj.strip()), "note": sv_mj.strip()},
+                "share_present": {"enabled": bool(sv_share.strip()), "note": sv_share.strip()},
+                "colab": {
+                    "enabled": True,
+                    "game_title": sv_game.strip(),
+                    "theme_key": theme_raw,
+                    "focus": focus_raw,
+                    "accuracy": sv_accuracy.strip(),
+                    "experiment_reason": sv_experiment.strip(),
+                    "ai_tool": sv_ai_tool if sv_ai_tool not in ("", "아직 안 씀") else "",
+                    "problem_before": sv_problem.strip(),
+                    "ai_prompt_used": sv_ai_prompt.strip(),
+                    "feature_added": sv_feature.strip(),
+                    "how_applied": sv_how.strip(),
+                    "code_change": sv_code.strip(),
+                    "effect": sv_effect.strip(),
+                    "success_drawing": sv_success.strip(),
+                    "fail_drawing": sv_fail.strip(),
+                    "fail_reason": sv_fail_reason.strip(),
+                    "improvement_idea": sv_improve.strip(),
+                    "extra": " | ".join(extra_bits),
+                    "epochs": "",
+                    "batch_size": "",
+                    "filters": "",
+                },
+            }
+            record_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+            student_id = f"{sv_class.strip()} {sv_name.strip()} {sv_number.strip()}".strip()
+            item = {
+                "id": record_id,
+                "submittedAt": datetime.now(timezone.utc).isoformat(),
+                "name": sv_name.strip(),
+                "class": sv_class.strip(),
+                "number": sv_number.strip(),
+                "studentId": student_id,
+                "record_line": sv_record.strip(),
+                "free_note": sv_free.strip(),
+                "activities": activities,
+                "colab_card": {},
+                "uploaded_names": ["[생기부설문폼]"],
+                "source": "survey_form",
+                "objectName": "student-record-survey",
+                "growth_log": {
+                    "problem_before": sv_problem.strip(),
+                    "ai_tool": activities["colab"]["ai_tool"],
+                    "ai_prompt_used": sv_ai_prompt.strip(),
+                    "feature_added": sv_feature.strip(),
+                    "how_applied_in_colab": sv_how.strip(),
+                    "code_change_summary": sv_code.strip(),
+                    "after_effect": sv_effect.strip(),
+                },
+            }
+            save_student_record_submission(item, [])
+            ok, msg = post_student_record_to_sheet(item)
+            st.session_state["my_last_record_submit"] = {
+                "ok": ok,
+                "msg": msg[:300] if msg else "",
+                "summary": dict(zip(STUDENT_RECORD_CSV_HEADERS, flatten_student_record_row(item))),
+            }
+            if ok:
+                st.success("제출 완료! 선생님 생기부 시트로 전달됐어요. 아래 「내 제출 확인」을 봐 주세요.")
+                st.balloons()
+            else:
+                st.warning("저장은 되었지만 시트 전송에 실패했을 수 있어요. 선생님께 알려 주세요.")
+                st.caption((msg or "")[:220])
+
+    last = st.session_state.get("my_last_record_submit")
+    if last and isinstance(last.get("summary"), dict):
+        st.markdown("### ✅ 내 제출 확인")
+        st.caption("다른 친구 내용은 보이지 않아요. 선생님은 「🔒 교사용 생기부」와 구글 시트에서 모아서 봅니다.")
+        if last.get("ok"):
+            st.success("구글 시트(생기부) 전송 완료")
+        st.dataframe(
+            [{"항목": k, "내용": v} for k, v in last["summary"].items() if str(v).strip()],
+            use_container_width=True,
+            hide_index=True,
+        )
 
 
 # ------------------------------------------------------------------ 참고자료
@@ -2528,7 +2686,7 @@ elif page == "📎 참고자료":
 elif page == "🔒 교사용 생기부":
     st.markdown('<div class="section-chip">TEACHER ONLY</div>', unsafe_allow_html=True)
     st.title("🔒 교사용 · 생기부 수합 & AI 작성")
-    st.caption("학생 화면과 분리된 기능입니다. PIN으로 잠겨 있어요.")
+    st.caption("학생 「📋 생기부 설문」·결과카드 제출이 같은 생기부 시트로 모입니다. PIN으로 잠겨 있어요.")
 
     try:
         teacher_pin = str(st.secrets.get("TEACHER_PIN", "qde2026"))
